@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lore Graph</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600&family=Merriweather:wght@400;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<style>
+  /* Theme colours. These are fallbacks: applyTheme() overwrites them from the Themes sheet. */
+  :root { --bg:#fff; --panel:#fff; --ink:#222; --muted:#666; --line:#d4d4d4; --line-hot:#9a9a9a; --border:#d6d6d6;
+    --node-outline:#fff; --pin-outline:#333; --focus-outline:#111; --btn:#fafafa; --btn-border:#ccc; --accent:#e4ecfb;
+    --hover:color-mix(in srgb, var(--ink) 7%, var(--btn)); --shadow:0 2px 10px rgba(0,0,0,.15); }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--ink);
+    font-family:Merriweather, Georgia, serif; }
+  button, input, select, textarea { font:inherit; font-size:13px; color:var(--ink); }
+  input:not([type=range]):not([type=file]), select, textarea { background:var(--btn); border:1px solid var(--btn-border); border-radius:4px; }
+
+  #hdr { position:absolute; top:0; left:0; right:0; padding:14px 16px 0; text-align:center; pointer-events:none; z-index:2; }
+  #title { margin:0; font-family:Cinzel, Merriweather, Georgia, serif; font-size:clamp(25px, 2.625vw, 55px); font-weight:600; letter-spacing:.04em; }
+  #legend { display:flex; flex-wrap:wrap; justify-content:center; gap:4px 14px; margin-top:8px; pointer-events:auto; }
+  #legend button { display:inline-flex; align-items:center; gap:6px; border:0; background:none; padding:2px 4px;
+    cursor:pointer; font-family:Cinzel, Merriweather, Georgia, serif; font-weight:600; letter-spacing:.03em;
+    font-size:clamp(12px, .9vw, 18px); color:var(--ink); border-radius:4px; }
+  #legend button:hover { background:var(--hover); }
+  #legend button[aria-pressed="false"] { opacity:.35; }
+  #legend .sw { width:.85em; height:.85em; border-radius:50%; display:inline-block; }
+
+  svg#graph { position:absolute; inset:0; width:100%; height:100%; display:block; cursor:grab; }
+  svg#graph:active { cursor:grabbing; }
+  #bounds { fill:none; stroke:var(--border); stroke-width:1; rx:6; pointer-events:none; vector-effect:non-scaling-stroke; }
+  .link { stroke:var(--line); stroke-linecap:round; }
+  .link.hot { stroke:var(--line-hot); }
+  .link.faded { opacity:.12; }
+  .node { cursor:pointer; }
+  .node circle { stroke:var(--node-outline); stroke-width:1.5; }
+  .node.sheet-pin circle { stroke:var(--pin-outline); stroke-width:2.5; }
+  .node.user-pin circle { stroke:var(--pin-outline); stroke-width:2; stroke-dasharray:3 2; }
+  .node.focus circle { stroke:var(--focus-outline); stroke-width:3; }
+  .node.faded { opacity:.12; }
+  /* Each node group (circle + label) is ordered by size once per data load, so larger nodes and their labels
+     draw over smaller ones. #topLabel repeats the hovered/selected node's label above everything (no DOM
+     re-ordering on hover). */
+  .label { paint-order:stroke; stroke:var(--bg); stroke-width:3px; stroke-linejoin:round; pointer-events:none;
+    text-anchor:middle; dominant-baseline:hanging; }
+
+  #tip { position:fixed; z-index:10; max-width:340px; background:var(--panel); box-shadow:var(--shadow); border-radius:6px;
+    padding:10px 12px; font-size:13px; line-height:1.45; pointer-events:none; }
+  #tip .nm { font-weight:700; font-size:14px; }
+  #tip .ty { color:var(--muted); font-size:11px; margin:2px 0 6px; text-transform:uppercase; letter-spacing:.04em; }
+  #tip .ds p { margin:.4em 0; }
+  #tip hr { border:0; border-top:1px solid var(--border); margin:.6em 0; }
+  #tip ul, #tip ol { margin:.3em 0; padding-left:1.3em; }
+  #tip blockquote { margin:.4em 0; padding-left:.7em; border-left:2px solid var(--border); color:var(--muted); }
+
+  #toolbar { position:absolute; left:12px; bottom:12px; z-index:3; display:flex; gap:6px; align-items:center;
+    background:var(--panel); box-shadow:var(--shadow); border-radius:8px; padding:6px; flex-wrap:wrap; max-width:calc(100% - 24px); }
+  #toolbar button, .panel button, .dialog button { border:1px solid var(--btn-border); background:var(--btn); border-radius:5px; padding:4px 9px; cursor:pointer; }
+  #toolbar button:hover, .panel button:hover, .dialog button:hover { background:var(--hover); }
+  #toolbar button[aria-pressed="true"] { background:var(--accent); border-color:color-mix(in srgb, var(--ink) 35%, var(--accent)); }
+  #search { width:200px; padding:4px 7px; border-radius:5px; }
+  #status { font-size:12px; color:var(--muted); padding:0 6px; }
+  #status button { font-size:12px; padding:1px 6px; }
+
+  .panel { position:absolute; right:12px; bottom:12px; z-index:4; width:340px; max-height:calc(100% - 24px); overflow:auto;
+    background:var(--panel); box-shadow:var(--shadow); border-radius:8px; padding:12px 14px; font-size:13px; }
+  .panel h2 { font-size:14px; margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; }
+  .panel label { display:block; margin:10px 0 2px; }
+  .panel input[type=range] { width:100%; }
+  .panel .hint { color:var(--muted); font-size:12px; line-height:1.45; }
+  .panel textarea { width:100%; height:180px; font:12px ui-monospace, Consolas, monospace; }
+  .panel ul { padding-left:18px; margin:6px 0; }
+
+  .panel select { width:100%; padding:3px 4px; }
+  .dialog { position:fixed; inset:0; z-index:20; background:color-mix(in srgb, var(--bg) 85%, transparent); display:flex; align-items:center; justify-content:center; }
+  .dialog .box { width:min(620px, 94vw); background:var(--panel); box-shadow:var(--shadow); border-radius:10px; padding:22px 24px; font-size:14px; line-height:1.5; }
+  .dialog h2 { margin:0 0 8px; font-size:18px; }
+  .dialog label { display:block; font-weight:700; margin-top:12px; font-size:13px; }
+  .dialog input[type=url] { width:100%; padding:6px 8px; border-radius:5px; font-size:13px; }
+  .dialog .row { display:flex; gap:8px; margin-top:16px; align-items:center; flex-wrap:wrap; }
+  .dialog .err { color:#d9483e; white-space:pre-wrap; margin-top:10px; font-size:13px; }
+  .dialog .hint { color:var(--muted); font-size:12.5px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header id="hdr"><h1 id="title"></h1><div id="legend" role="group" aria-label="Show or hide node types"></div></header>
+<svg id="graph" aria-label="Network graph"><g id="viewport"><rect id="bounds"></rect><g id="links"></g><g id="nodes"></g><text id="topLabel" class="label"></text></g></svg>
+<div id="tip" hidden></div>
+
+<div id="toolbar">
+  <input id="search" list="labels" placeholder="Find a node…" aria-label="Find a node">
+  <datalist id="labels"></datalist>
+  <button id="btnFit" title="Reset zoom and pan">Fit</button>
+  <button id="btnShake" title="Re-run the layout from the current positions">Re-run layout</button>
+  <button id="btnRelease" title="Unpin every node you dragged (sheet positions stay)">Release dragged</button>
+  <button id="btnPositions" aria-pressed="false">Positions</button>
+  <button id="btnSettings" aria-pressed="false">Settings</button>
+  <button id="btnData" title="Change data source or reload">Data</button>
+  <span id="status"></span>
+</div>
+
+<aside id="settingsPanel" class="panel" hidden>
+  <h2>Settings <button data-close>Close</button></h2>
+  <label for="themeSelect">Theme</label>
+  <select id="themeSelect" data-key="theme"></select>
+  <div id="themeNote" class="hint"></div>
+  <label>Spread (node repulsion) <output data-for="spread"></output></label>
+  <input type="range" data-key="spread" min="0.2" max="4" step="0.05">
+  <label title="Only nodes within this many links repel each other, fading linearly with distance. 0 = everything repels.">Repulsion depth (links; 0 = off) <output data-for="repelDepth"></output></label>
+  <input type="number" data-key="repelDepth" min="0" max="20" step="1">
+  <label>Link length <output data-for="linkLength"></output></label>
+  <input type="range" data-key="linkLength" min="0.2" max="4" step="0.05">
+  <label>Direction strength <output data-for="directionStrength"></output></label>
+  <input type="range" data-key="directionStrength" min="0" max="3" step="0.05">
+  <label>Pull toward centre <output data-for="gravity"></output></label>
+  <input type="range" data-key="gravity" min="0" max="3" step="0.05">
+  <label>Node size <output data-for="nodeSize"></output></label>
+  <input type="range" data-key="nodeSize" min="0.4" max="2.5" step="0.05">
+  <label>Label size <output data-for="labelSize"></output></label>
+  <input type="range" data-key="labelSize" min="0.5" max="2.5" step="0.05">
+  <label>Labels</label>
+  <select data-key="labels">
+    <option value="all">All</option>
+    <option value="large">Larger nodes only</option>
+    <option value="none">Only on hover / selection</option>
+  </select>
+  <p class="hint">Settings are saved in this browser. <button id="btnResetSettings">Reset to defaults</button></p>
+</aside>
+
+<aside id="positionsPanel" class="panel" hidden>
+  <h2>Positions <button data-close>Close</button></h2>
+  <p class="hint">Drag nodes where you want them. A dragged node stays put (dashed outline); double-click it to release it.
+    Positions are percentages of the graph area: X 0 = left, 100 = right; Y 0 = top, 100 = bottom.</p>
+  <p class="hint"><b>To save them to your sheet:</b> “Copy X/Y columns” gives one line per data row, in sheet order.
+    Click the X cell of your first data row and paste: it fills the X and Y columns, blank for unpinned nodes.
+    Only do this if the rows haven't been re-sorted since you last loaded the data.</p>
+  <p><button id="btnCopyXY">Copy X/Y columns</button> <button id="btnCopyList">Copy as list</button> <span id="copyMsg" class="hint"></span></p>
+  <textarea id="posText" readonly aria-label="Pinned node positions"></textarea>
+</aside>
+
+<aside id="warnPanel" class="panel" hidden>
+  <h2>Data warnings <button data-close>Close</button></h2>
+  <ul id="warnList"></ul>
+</aside>
+
+<div id="setup" class="dialog" hidden>
+  <div class="box">
+    <h2>Connect your Google Sheet</h2>
+    <div class="hint">In Google Sheets: <b>File → Share → Publish to web</b>. Choose the <b>nodes</b> tab and
+      <b>Comma-separated values (.csv)</b>, publish, and copy the link. Do the same for the <b>links</b> tab.
+      Links are saved in this browser. Published sheets can take a few minutes to show edits.</div>
+    <label for="inNodes">Nodes CSV link</label>
+    <input id="inNodes" type="url" placeholder="https://docs.google.com/spreadsheets/d/e/…/pub?gid=…&amp;single=true&amp;output=csv">
+    <label for="inLinks">Links CSV link</label>
+    <input id="inLinks" type="url" placeholder="https://docs.google.com/spreadsheets/d/e/…/pub?gid=…&amp;single=true&amp;output=csv">
+    <label for="inThemes">Themes CSV link <span style="font-weight:normal">(optional; blank = themes.csv next to this page)</span></label>
+    <input id="inThemes" type="url" placeholder="https://docs.google.com/spreadsheets/d/e/…/pub?gid=…&amp;single=true&amp;output=csv">
+    <div class="row"><button id="btnLoadUrls"><b>Load</b></button> <button id="btnCancelSetup">Cancel</button></div>
+    <div class="row hint">Or load CSV files from this computer:
+      <label style="display:inline;font-weight:normal;margin:0">nodes <input id="fileNodes" type="file" accept=".csv,text/csv"></label>
+      <label style="display:inline;font-weight:normal;margin:0">links <input id="fileLinks" type="file" accept=".csv,text/csv"></label>
+      <label style="display:inline;font-weight:normal;margin:0">themes (optional) <input id="fileThemes" type="file" accept=".csv,text/csv"></label>
+      <button id="btnLoadFiles">Load files</button></div>
+    <div class="hint" style="margin-top:12px">Columns read (case doesn't matter). <b>Nodes:</b> Label, Type, Size, Name, Description,
+      optional X and Y (0–100) to pin a node. <b>Links:</b> Source, Target, Size, optional Direction
+      (N, NE, E, SE, S, SW, W, NW, or degrees clockwise from north) meaning “Target sits that way from Source”,
+      and optional Length, a multiplier on the Link length setting (2 = twice as long, 0.5 = half; blank = 1).
+      <b>Themes:</b> an Element column (Background, Text, Link… or a node type), then one column of colours per theme.</div>
+    <div id="setupErr" class="err"></div>
+  </div>
+</div>
+
+<script>
+/* ================= Configuration ================= */
+const CONFIG = {
+  title: 'Hollow Knight Lore Graph',
+  // Optional: paste your published CSV links here to make them the default for every browser.
+  nodesUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTKW9KbA92JePRmDji62RR-Pl_AV6AnMAr2e26aAxZWwQbGZERJvHIEYNQXjzOmXXBEhFRUtMXBsh5T/pub?gid=413888877&single=true&output=csv',
+  linksUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTKW9KbA92JePRmDji62RR-Pl_AV6AnMAr2e26aAxZWwQbGZERJvHIEYNQXjzOmXXBEhFRUtMXBsh5T/pub?gid=0&single=true&output=csv',
+  themesUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTKW9KbA92JePRmDji62RR-Pl_AV6AnMAr2e26aAxZWwQbGZERJvHIEYNQXjzOmXXBEhFRUtMXBsh5T/pub?gid=1991680415&single=true&output=csv',  // blank = themes.csv next to this page
+  // Only for node types that the chosen theme gives no colour.
+  palette: ['#135ae1','#2197ff','#9852d9','#f54e8b','#fa6502','#f2b90f','#058896','#09aa64','#de2c35','#a7abaf','#808080'],
+};
+const DEFAULTS = { theme:'', spread:1, repelDepth:0, linkLength:1, directionStrength:1, gravity:1, nodeSize:1, labelSize:1, labels:'all' };
+const LS = 'loreGraph.';
+
+/* ================= State ================= */
+const S = {
+  nodes: [], links: [], byId: new Map(), rowCount: 0, types: [], color: null,
+  hidden: new Set(), hovered: null, selected: null, dragging: null,
+  W: 0, H: 0, box: null, unit: 100, settings: loadSettings(), warnings: [],
+};
+const $ = id => document.getElementById(id);
+const svg = d3.select('#graph'), gView = d3.select('#viewport'), gLinks = d3.select('#links'), gNodes = d3.select('#nodes');
+let linkSel = gLinks.selectAll('line'), nodeSel = gNodes.selectAll('g.node'), labelSel = nodeSel.select('text');
+const topLabel = d3.select('#topLabel');
+const params = new URLSearchParams(location.search);
+const title = params.get('title') || CONFIG.title;
+$('title').textContent = title; document.title = title;
+
+function loadSettings() {
+  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(LS + 'settings') || '{}') }; }
+  catch { return { ...DEFAULTS }; }
+}
+function saveSettings() { localStorage.setItem(LS + 'settings', JSON.stringify(S.settings)); }
+
+/* ================= Data loading ================= */
+function normalizeSheetUrl(raw) {
+  let u = raw.trim();
+  if (!u) return u;
+  // "Publish to web" as a web page → ask for CSV instead.
+  if (/\/pubhtml/.test(u)) {
+    u = u.replace('/pubhtml', '/pub');
+    u += (u.includes('?') ? '&' : '?') + 'output=csv';
+  }
+  // Ordinary edit/share link → CSV export of that tab (works only if the sheet is shared "anyone with the link").
+  const m = u.match(/docs\.google\.com\/spreadsheets\/d\/([a-zA-Z0-9_-]{20,})\/(edit|view)/);
+  if (m) {
+    const gid = (u.match(/[#&?]gid=(\d+)/) || [])[1] || '0';
+    u = `https://docs.google.com/spreadsheets/d/${m[1]}/export?format=csv&gid=${gid}`;
+  }
+  return u;
+}
+
+// When served by serve-lore-graph.js, fetch through its /sheet proxy (immune to CORS, extensions, tracking protection).
+async function viaProxy(url) {
+  if (!/^https?:$/.test(location.protocol)) return null;
+  try {
+    const r = await fetch('sheet?url=' + encodeURIComponent(url), { cache: 'no-store' });
+    return r.status === 404 && !/docs\.google/.test(await r.clone().text()) ? null : r;
+  } catch { return null; }
+}
+
+async function fetchCsv(url, what) {
+  let res = /docs\.google\.com/.test(url) ? await viaProxy(url) : null;
+  if (res && res.status >= 500) throw new Error(`The local server couldn't download the ${what} sheet from Google: ${await res.text()}`);
+  if (!res) try { res = await fetch(url, { cache: 'no-store' }); }
+  catch (e) {
+    if (location.protocol === 'file:') throw new Error('This page was opened as a file, and Google refuses to send sheet data to pages opened from disk. ' +
+      'Start it with “Open Lore Graph.bat” (in the same folder) instead, or open it from a web host.');
+    throw new Error(`Couldn't reach the ${what} link (${e.message}). Check the link, and that the tab is published to the web.`);
+  }
+  if (!res.ok) throw new Error(`The ${what} link answered with HTTP ${res.status}. Check that the tab is published to the web as CSV.`);
+  const text = await res.text();
+  if (/^\s*</.test(text)) throw new Error(`The ${what} link returned a web page instead of CSV. In “Publish to web”, choose “Comma-separated values (.csv)”.`);
+  return d3.csvParse(text);
+}
+
+function colMap(columns) {
+  const m = new Map();
+  for (const c of columns) m.set(c.trim().toLowerCase(), c);
+  return m;
+}
+function pick(row, cols, names) {
+  for (const n of names) {
+    const k = cols.get(n);
+    if (k !== undefined && row[k] != null && String(row[k]).trim() !== '') return String(row[k]).trim();
+  }
+  return '';
+}
+const COMPASS = { n:0, north:0, up:0, above:0, nne:22.5, ne:45, northeast:45, ene:67.5, e:90, east:90, right:90,
+  ese:112.5, se:135, southeast:135, sse:157.5, s:180, south:180, down:180, below:180, ssw:202.5, sw:225, southwest:225,
+  wsw:247.5, w:270, west:270, left:270, wnw:292.5, nw:315, northwest:315, nnw:337.5 };
+function parseDirection(v) {
+  if (!v) return null;
+  const k = v.toLowerCase().replace(/[\s_-]+/g, '');
+  if (k in COMPASS) return COMPASS[k];
+  const m = k.match(/^(-?\d+(?:\.\d+)?)(°|deg|degrees)?$/);
+  if (m) return ((parseFloat(m[1]) % 360) + 360) % 360;
+  return undefined;
+}
+
+function buildGraph(nodeRows, linkRows, prev) {
+  const W = [];
+  const nc = colMap(nodeRows.columns || []), lc = colMap(linkRows.columns || []);
+  if (!nc.has('label') && !nc.has('id'))
+    throw new Error(`The nodes sheet needs a “Label” column. Columns found: ${(nodeRows.columns || []).join(', ') || 'none'}`);
+  if (!(lc.has('source') || lc.has('from')) || !(lc.has('target') || lc.has('to')))
+    throw new Error(`The links sheet needs “Source” and “Target” columns. Columns found: ${(linkRows.columns || []).join(', ') || 'none'}`);
+
+  const nodes = [], byId = new Map();
+  nodeRows.forEach((row, i) => {
+    const id = pick(row, nc, ['label', 'id']);
+    if (!id) return;
+    if (byId.has(id)) { W.push(`Duplicate node label “${id}” (sheet row ${i + 2}) was ignored.`); return; }
+    const sz = parseFloat(pick(row, nc, ['size', 'value', 'weight']));
+    const xs = pick(row, nc, ['x']), ys = pick(row, nc, ['y']);
+    const n = {
+      id, row: i,
+      type: pick(row, nc, ['type', 'group', 'category']) || 'Other',
+      size: Number.isFinite(sz) && sz > 0 ? sz : 1,
+      name: pick(row, nc, ['name', 'title']) || id,
+      desc: pick(row, nc, ['description', 'desc', 'notes']),
+      sheetPct: null, userPct: null, neighbors: new Set(),
+    };
+    if (xs || ys) {
+      const x = parseFloat(xs), y = parseFloat(ys);
+      if (Number.isFinite(x) && Number.isFinite(y)) n.sheetPct = { x, y };
+      else W.push(`“${id}” has an X or Y that isn't a pair of numbers, so it isn't pinned.`);
+    }
+    const p = prev && prev.get(id);
+    if (p) { n.x = p.x; n.y = p.y; n.userPct = p.userPct; }
+    nodes.push(n); byId.set(id, n);
+  });
+
+  const links = [];
+  linkRows.forEach((row, i) => {
+    const s = pick(row, lc, ['source', 'from']), t = pick(row, lc, ['target', 'to']);
+    if (!s && !t) return;
+    const miss = [s, t].filter(x => !byId.has(x));
+    if (miss.length) { W.push(`Link on row ${i + 2} skipped: no node labelled ${miss.map(x => `“${x}”`).join(' or ')}.`); return; }
+    if (s === t) { W.push(`Link on row ${i + 2} skipped: “${s}” links to itself.`); return; }
+    const sz = parseFloat(pick(row, lc, ['size', 'value', 'weight']));
+    const dirRaw = pick(row, lc, ['direction', 'dir']);
+    const deg = parseDirection(dirRaw);
+    if (deg === undefined) W.push(`Link ${s} → ${t}: direction “${dirRaw}” not recognised (use N, NE, E… or degrees).`);
+    const l = { source: s, target: t, size: Number.isFinite(sz) && sz > 0 ? sz : 1 };
+    const lenRaw = pick(row, lc, ['length', 'len', 'distance']);
+    if (lenRaw) {
+      const len = parseFloat(lenRaw);
+      if (Number.isFinite(len) && len > 0) l.len = len;
+      else W.push(`Link ${s} → ${t}: length “${lenRaw}” isn't a positive number, so the default is used.`);
+    }
+    if (deg != null) { const r = deg * Math.PI / 180; l.ux = Math.sin(r); l.uy = -Math.cos(r); }
+    links.push(l);
+    byId.get(s).neighbors.add(t); byId.get(t).neighbors.add(s);
+  });
+  return { nodes, links, byId, rowCount: nodeRows.length, warnings: W };
+}
+
+async function loadFromUrls(nodesUrl, linksUrl, themesUrl) {
+  setStatus('Loading…');
+  const [nr, lr] = await Promise.all([fetchCsv(normalizeSheetUrl(nodesUrl), 'nodes'), fetchCsv(normalizeSheetUrl(linksUrl), 'links'),
+    themesUrl === undefined ? null : loadThemes(themesUrl)]);
+  install(nr, lr);
+}
+
+/* ================= Themes =================
+   Themes live in their own sheet tab (or themes.csv next to this page): an Element column, then one column of
+   colours per theme; the column headers are the theme names offered in Settings. A row names either a page
+   element below or a node type. Blank cells fall back to the defaults in the CSS :root block (page elements)
+   or CONFIG.palette (node types). */
+const THEME_ELEMENTS = {
+  'background':'--bg', 'panel':'--panel', 'text':'--ink', 'muted text':'--muted', 'link':'--line',
+  'link highlight':'--line-hot', 'border':'--border', 'node outline':'--node-outline', 'pin outline':'--pin-outline',
+  'focus outline':'--focus-outline', 'button':'--btn', 'button border':'--btn-border', 'button pressed':'--accent',
+};
+const THEME_ALIASES = { 'muted':'muted text', 'link hover':'link highlight', 'bounds':'border', 'accent':'button pressed',
+  'labels':'label', 'label text':'label' };
+const FALLBACK_THEME = { name: 'Default', vars: {}, types: new Map(), label: null };
+Object.assign(S, { themes: [FALLBACK_THEME], themeOrder: [], themeWarnings: [], themeSource: '' });
+
+function parseThemes(rows) {
+  const W = [], cols = rows.columns || [];
+  const keyCol = cols.find(c => /^(element|key|item|type|name)$/i.test(c.trim())) ?? cols[0];
+  const themeCols = cols.filter(c => c !== keyCol && c.trim() && !/^(notes?|description|comments?)$/i.test(c.trim()));
+  const themes = themeCols.map(c => ({ name: c.trim(), col: c, vars: {}, types: new Map(), label: null }));
+  const order = [];
+  rows.forEach((row, i) => {
+    const el = String(row[keyCol] ?? '').trim();
+    if (!el) return;
+    let k = el.toLowerCase().replace(/\s+/g, ' ');
+    k = THEME_ALIASES[k] || k;
+    const isType = k !== 'label' && !(k in THEME_ELEMENTS);
+    if (isType && !order.includes(k)) order.push(k);
+    for (const th of themes) {
+      const v = String(row[th.col] ?? '').trim();
+      if (!v) continue;
+      if (!CSS.supports('color', v)) { W.push(`Themes row ${i + 2} (“${el}”), theme “${th.name}”: “${v}” isn't a colour.`); continue; }
+      if (k === 'label') th.label = v;
+      else if (isType) th.types.set(k, v);
+      else th.vars[THEME_ELEMENTS[k]] = v;
+    }
+  });
+  if (!themes.length) W.push('The themes sheet has no theme columns (one column per theme, after the Element column).');
+  return { themes, order, warnings: W };
+}
+function setThemes(rows, source) {
+  const r = parseThemes(rows);
+  Object.assign(S, { themes: r.themes.length ? r.themes : [FALLBACK_THEME], themeOrder: r.order, themeWarnings: r.warnings, themeSource: source });
+  populateThemeSelect();
+}
+// url blank → themes.csv beside the page, silently falling back to the built-in default if it isn't there.
+async function loadThemes(url) {
+  try { setThemes(await fetchCsv(normalizeSheetUrl(url || 'themes.csv'), 'themes'), url ? 'your Themes link' : 'themes.csv'); }
+  catch (e) {
+    Object.assign(S, { themes: [FALLBACK_THEME], themeOrder: [], themeSource: '',
+      themeWarnings: url ? [`The themes couldn't be loaded, so default colours are used. ${e.message}`] : [] });
+    populateThemeSelect();
+  }
+}
+function currentTheme() { return S.themes.find(t => t.name === S.settings.theme) || S.themes[0]; }
+function populateThemeSelect() {
+  $('themeSelect').replaceChildren(...S.themes.map(t => new Option(t.name, t.name)));
+  $('themeSelect').value = currentTheme().name;
+  $('themeNote').textContent = S.themeSource ? `Themes come from ${S.themeSource}.`
+    : 'No themes sheet loaded, so the built-in default colours are used.';
+}
+function applyTheme(restyle = true) {
+  const th = currentTheme(), root = document.documentElement;
+  for (const v of Object.values(THEME_ELEMENTS)) root.style.removeProperty(v);
+  for (const [v, c] of Object.entries(th.vars)) root.style.setProperty(v, c);
+  const bg = d3.color(getComputedStyle(root).getPropertyValue('--bg').trim());
+  const dark = !!bg && d3.hsl(bg).l < 0.5;
+  root.style.colorScheme = dark ? 'dark' : 'light';  // native controls and scrollbars follow
+  const fallback = d3.scaleOrdinal(S.types.filter(t => !th.types.has(t.toLowerCase())), CONFIG.palette);
+  S.color = t => th.types.get(t.toLowerCase()) || fallback(t);
+  // Labels: the theme's Label colour, else the node's colour nudged toward the text colour.
+  S.labelColor = th.label ? () => th.label : t => { const c = d3.color(S.color(t)); return c ? String(dark ? c.brighter(0.5) : c.darker(0.6)) : S.color(t); };
+  renderLegend();
+  if (restyle && S.nodes.length) refreshNodeStyles();
+}
+function readFile(input) {
+  return new Promise((ok, fail) => {
+    const f = input.files[0];
+    if (!f) return fail(new Error('Choose both a nodes file and a links file.'));
+    const r = new FileReader(); r.onload = () => ok(d3.csvParse(r.result)); r.onerror = () => fail(r.error); r.readAsText(f);
+  });
+}
+
+function install(nodeRows, linkRows) {
+  const prev = new Map(S.nodes.map(n => [n.id, { x: n.x, y: n.y, userPct: n.userPct }]));
+  const g = buildGraph(nodeRows, linkRows, prev);
+  Object.assign(S, { nodes: g.nodes, links: g.links, byId: g.byId, rowCount: g.rowCount, warnings: [...g.warnings, ...S.themeWarnings] });
+  if (S.selected && !S.byId.has(S.selected.id)) S.selected = null; else if (S.selected) S.selected = S.byId.get(S.selected.id);
+  S.hovered = null;
+  // Legend order: types in the Themes sheet's row order, then the rest in order of first appearance.
+  const rank = t => { const i = S.themeOrder.indexOf(t.toLowerCase()); return i < 0 ? Infinity : i; };
+  S.types = [...new Set(S.nodes.map(n => n.type))].sort((a, b) => rank(a) - rank(b));
+  for (const t of [...S.hidden]) if (!S.types.includes(t)) S.hidden.delete(t);
+  $('labels').replaceChildren(...S.nodes.map(n => Object.assign(document.createElement('option'), { value: n.id })));
+  applyTheme(false);  // sets S.color and draws the legend
+  measure();
+  applyPins();
+  seedPositions();
+  render();
+  startSimulation();
+  const pinned = S.nodes.filter(n => n.sheetPct).length, dirs = S.links.filter(l => l.ux != null).length;
+  setStatus(`${S.nodes.length} nodes · ${S.links.length} links · ${pinned} pinned · ${dirs} directed`, S.warnings.length);
+}
+
+/* ================= Geometry ================= */
+function measure() {
+  const r = $('graph').getBoundingClientRect();
+  S.W = r.width; S.H = r.height;
+  const top = $('hdr').getBoundingClientRect().bottom + 12;
+  const bottom = S.H - ($('toolbar').getBoundingClientRect().height + 24);
+  const pad = Math.max(24, S.W * 0.015);
+  S.box = { x0: pad, x1: S.W - pad, y0: top, y1: Math.max(top + 200, bottom) };
+  // Faint outline of the area free nodes are kept inside (node centres are clamped to it in `ticked`).
+  d3.select('#bounds').attr('x', S.box.x0).attr('y', S.box.y0)
+    .attr('width', S.box.x1 - S.box.x0).attr('height', S.box.y1 - S.box.y0);
+  const area = (S.box.x1 - S.box.x0) * (S.box.y1 - S.box.y0);
+  S.unit = Math.sqrt(area / Math.max(1, S.nodes.length));
+  const st = S.settings;
+  const rMax = Math.max(8, Math.min(28, S.unit * 0.09)) * st.nodeSize;
+  const sizes = S.nodes.map(n => n.size);
+  const rScale = d3.scaleSqrt().domain([d3.min(sizes) || 1, d3.max(sizes) || 1]).range([Math.max(3, rMax * 0.28), rMax]);
+  for (const n of S.nodes) n.r = rScale(n.size);
+  S.fontPx = Math.max(10, Math.min(16, S.unit * 0.062)) * st.labelSize;
+  S.rLarge = rMax * 0.55;
+}
+const pctToX = p => S.box.x0 + p / 100 * (S.box.x1 - S.box.x0);
+const pctToY = p => S.box.y0 + p / 100 * (S.box.y1 - S.box.y0);
+const xToPct = x => (x - S.box.x0) / (S.box.x1 - S.box.x0) * 100;
+const yToPct = y => (y - S.box.y0) / (S.box.y1 - S.box.y0) * 100;
+
+function applyPins() {
+  for (const n of S.nodes) {
+    const p = n.userPct || n.sheetPct;
+    if (p) { n.fx = pctToX(p.x); n.fy = pctToY(p.y); n.x = n.fx; n.y = n.fy; }
+    else { n.fx = null; n.fy = null; }
+  }
+}
+
+// Start free nodes next to already-placed neighbours, so the layout grows out from the pinned Locations.
+function seedPositions() {
+  const cx = (S.box.x0 + S.box.x1) / 2, cy = (S.box.y0 + S.box.y1) / 2, j = S.unit * 0.6;
+  const placed = n => Number.isFinite(n.x) && Number.isFinite(n.y);
+  for (let round = 0; round < 12; round++) {
+    let changed = false;
+    for (const n of S.nodes) {
+      if (placed(n)) continue;
+      const nb = [...n.neighbors].map(id => S.byId.get(id)).filter(placed);
+      if (!nb.length) continue;
+      n.x = d3.mean(nb, d => d.x) + (Math.random() - .5) * j;
+      n.y = d3.mean(nb, d => d.y) + (Math.random() - .5) * j;
+      changed = true;
+    }
+    if (!changed) break;
+  }
+  for (const n of S.nodes) if (!placed(n)) { n.x = cx + (Math.random() - .5) * S.unit * 3; n.y = cy + (Math.random() - .5) * S.unit * 2; }
+}
+
+/* ================= Simulation ================= */
+const sim = d3.forceSimulation().alphaDecay(0.02).velocityDecay(0.4).stop();
+const fLink = d3.forceLink().id(d => d.id);
+const fCharge = d3.forceManyBody();
+const fCollide = d3.forceCollide();
+const fX = d3.forceX(), fY = d3.forceY();
+let dirLinks = [];
+// A link's own Length multiplies the Link length slider for that link (blank = 1), so it scales with the slider.
+const linkDist = l => S.unit * 0.42 * S.settings.linkLength * (l.len ?? 1) + l.source.r + l.target.r;
+
+function fDirection(alpha) {
+  const k = S.settings.directionStrength * 0.25 * alpha;
+  if (!k) return;
+  for (const l of dirLinks) {
+    const s = l.source, t = l.target, D = linkDist(l);
+    const ex = s.x + l.ux * D - t.x, ey = s.y + l.uy * D - t.y;
+    const sFree = s.fx == null, tFree = t.fx == null;
+    if (sFree && tFree) { t.vx += ex * k / 2; t.vy += ey * k / 2; s.vx -= ex * k / 2; s.vy -= ey * k / 2; }
+    else if (tFree) { t.vx += ex * k; t.vy += ey * k; }
+    else if (sFree) { s.vx -= ex * k; s.vy -= ey * k; }
+  }
+}
+
+/* Repulsion depth: when repelDepth = d > 0, only node pairs at most d links apart repel, with
+   multiplier (d - hops + 1) / d (1 at one link, falling linearly to 1/d at d links, 0 beyond).
+   Replaces the global many-body force; the same strength and distanceMax are used. */
+let depthPairs = [], depthPairsKey = '';
+function buildDepthPairs(d) {
+  const key = d + '|' + S.nodes.length + '|' + S.links.length;
+  if (key === depthPairsKey) return;
+  depthPairsKey = key; depthPairs = [];
+  const idx = new Map(S.nodes.map((n, i) => [n.id, i]));
+  S.nodes.forEach((n, i) => {
+    const hops = new Map([[n.id, 0]]);
+    let frontier = [n.id];
+    for (let h = 1; h <= d && frontier.length; h++) {
+      const next = [];
+      for (const id of frontier) for (const nb of S.byId.get(id).neighbors) {
+        if (hops.has(nb)) continue;
+        hops.set(nb, h); next.push(nb);
+        const j = idx.get(nb);
+        if (j > i) depthPairs.push([n, S.nodes[j], (d - h + 1) / d]);
+      }
+      frontier = next;
+    }
+  });
+}
+function fChargeDepth(alpha) {
+  const s = -S.unit * 2.4 * S.settings.spread, max2 = (S.unit * 8) ** 2;
+  for (const [a, b, w] of depthPairs) {
+    let dx = b.x - a.x, dy = b.y - a.y, l = dx * dx + dy * dy;
+    if (l >= max2) continue;
+    if (!l) { dx = (Math.random() - 0.5) * 1e-6; dy = (Math.random() - 0.5) * 1e-6; l = dx * dx + dy * dy; }
+    if (l < 1) l = Math.sqrt(l);
+    const f = s * w * alpha / l;
+    a.vx += dx * f; a.vy += dy * f;
+    b.vx -= dx * f; b.vy -= dy * f;
+  }
+}
+
+function configureForces() {
+  const st = S.settings, b = S.box;
+  const depth = Math.floor(st.repelDepth) || 0;
+  if (depth > 0) { buildDepthPairs(depth); sim.force('charge', fChargeDepth); }
+  else sim.force('charge', fCharge);
+  const A = (b.x1 - b.x0) / (b.y1 - b.y0), g = 0.02 * st.gravity;
+  const degree = new Map(S.nodes.map(n => [n.id, n.neighbors.size || 1]));
+  fLink.distance(linkDist).strength(l => 0.8 / Math.min(degree.get(l.source.id ?? l.source), degree.get(l.target.id ?? l.target)));
+  fCharge.strength(-S.unit * 2.4 * st.spread).distanceMax(S.unit * 8);
+  fCollide.radius(d => d.r + 4 + S.fontPx * 0.7).strength(0.9);
+  // Weaker sideways pull on wide screens, so the graph spreads to the screen's shape.
+  fX.x((b.x0 + b.x1) / 2).strength(g / Math.sqrt(A));
+  fY.y((b.y0 + b.y1) / 2).strength(g * Math.sqrt(A));
+}
+
+function startSimulation() {
+  sim.nodes(S.nodes);
+  fLink.links(S.links);
+  dirLinks = S.links.filter(l => l.ux != null);
+  depthPairsKey = '';  // new data: rebuild the depth pairs
+  configureForces();   // also picks the charge force (global or depth-limited)
+  sim.force('link', fLink).force('collide', fCollide)
+     .force('x', fX).force('y', fY).force('direction', fDirection)
+     .on('tick', ticked).alpha(1).restart();
+}
+function reheat(a = 0.6) { configureForces(); sim.alpha(Math.max(sim.alpha(), a)).restart(); }
+
+function ticked() {
+  const b = S.box;
+  for (const n of S.nodes) {
+    if (n.fx != null) continue;
+    n.x = Math.max(b.x0 + n.r, Math.min(b.x1 - n.r, n.x));
+    n.y = Math.max(b.y0 + n.r, Math.min(b.y1 - n.r - S.fontPx * 1.3, n.y));
+  }
+  linkSel.attr('x1', l => l.source.x).attr('y1', l => l.source.y).attr('x2', l => l.target.x).attr('y2', l => l.target.y);
+  nodeSel.attr('transform', d => `translate(${d.x},${d.y})`);
+  const t = topLabel.datum();
+  if (t) topLabel.attr('x', t.x).attr('y', t.y + t.r + 2);
+  if (!$('positionsPanel').hidden && S.dragging) updatePositions();
+}
+
+/* ================= Rendering ================= */
+function render() {
+  const sizes = S.links.map(l => l.size);
+  const wScale = d3.scaleLinear().domain([d3.min(sizes) || 1, Math.max(d3.max(sizes) || 1, (d3.min(sizes) || 1) + 1e-9)])
+    .range([1, Math.max(2, S.unit * 0.035)]);
+  linkSel = gLinks.selectAll('line').data(S.links, l => `${l.source.id ?? l.source}→${l.target.id ?? l.target}`)
+    .join('line').attr('class', 'link').attr('stroke-width', l => wScale(l.size));
+
+  // Smallest nodes first, so larger nodes and their labels draw over them. Fixed per data load, never on hover.
+  const bySize = [...S.nodes].sort((a, b) => a.size - b.size || a.row - b.row);
+  nodeSel = gNodes.selectAll('g.node').data(bySize, d => d.id).join(enter => {
+    const g = enter.append('g').attr('class', 'node');
+    g.append('circle'); g.append('text').attr('class', 'label');
+    g.on('pointerenter', (ev, d) => { if (!S.dragging) { S.hovered = d; highlight(); showTip(ev, d); } })
+     .on('pointermove', (ev, d) => { if (!S.dragging) showTip(ev, d); })
+     .on('pointerleave', () => { if (!S.dragging) { S.hovered = null; highlight(); hideTip(); } })
+     .on('click', (ev, d) => { ev.stopPropagation(); S.selected = S.selected === d ? null : d; highlight(); })
+     .on('dblclick', (ev, d) => { ev.stopPropagation(); release(d); });
+    g.call(d3.drag()
+      .on('start', (ev, d) => {
+        if (!ev.active) sim.alphaTarget(0.2).restart();
+        d.fx = d.x; d.fy = d.y; S.dragging = d; hideTip();
+      })
+      .on('drag', (ev, d) => { d.fx = ev.x; d.fy = ev.y; d.moved = true; })
+      .on('end', (ev, d) => {
+        if (!ev.active) sim.alphaTarget(0);
+        S.dragging = null;
+        if (d.moved) { d.userPct = { x: xToPct(d.fx), y: yToPct(d.fy) }; d.moved = false; }
+        else if (!d.userPct && !d.sheetPct) { d.fx = null; d.fy = null; }
+        refreshNodeStyles(); updatePositions();
+      }));
+    return g;
+  }).order();
+  labelSel = nodeSel.select('text');
+  topLabel.datum(null).attr('visibility', 'hidden');
+  refreshNodeStyles();
+  ticked();
+}
+
+function refreshNodeStyles() {
+  nodeSel.classed('sheet-pin', d => !!d.sheetPct && !d.userPct).classed('user-pin', d => !!d.userPct)
+    .style('display', d => S.hidden.has(d.type) ? 'none' : null);
+  nodeSel.select('circle').attr('r', d => d.r).attr('fill', d => S.color(d.type));
+  labelSel.text(d => d.id).attr('y', d => d.r + 2).style('font-size', `${S.fontPx}px`).attr('fill', d => S.labelColor(d.type));
+  topLabel.style('font-size', `${S.fontPx}px`);
+  linkSel.style('display', l => S.hidden.has(l.source.type) || S.hidden.has(l.target.type) ? 'none' : null);
+  highlight();
+}
+
+function highlight() {
+  const f = S.hovered || S.selected;
+  const near = f ? new Set([f.id, ...f.neighbors]) : null;
+  nodeSel.classed('faded', d => !!near && !near.has(d.id)).classed('focus', d => d === f);
+  linkSel.classed('faded', l => !!f && l.source !== f && l.target !== f).classed('hot', l => !!f && (l.source === f || l.target === f));
+  const mode = S.settings.labels;
+  labelSel.attr('visibility', d =>
+    d !== f && ((near && near.has(d.id)) || mode === 'all' || (mode === 'large' && d.r >= S.rLarge)) ? 'visible' : 'hidden');
+  // The hovered (or selected) node's label goes on top of everything.
+  topLabel.datum(f || null).attr('visibility', f && !S.hidden.has(f.type) ? 'visible' : 'hidden');
+  if (f) topLabel.text(f.id).attr('fill', S.labelColor(f.type)).attr('x', f.x).attr('y', f.y + f.r + 2);
+}
+
+function renderLegend() {
+  $('legend').replaceChildren(...S.types.map(t => {
+    const b = document.createElement('button');
+    b.setAttribute('aria-pressed', String(!S.hidden.has(t)));
+    const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = S.color(t);
+    b.append(sw, document.createTextNode(t));
+    b.title = 'Show or hide ' + t;
+    b.onclick = () => { S.hidden.has(t) ? S.hidden.delete(t) : S.hidden.add(t); b.setAttribute('aria-pressed', String(!S.hidden.has(t))); refreshNodeStyles(); };
+    return b;
+  }));
+}
+
+/* ================= Tooltip (descriptions may contain simple HTML such as <br>) ================= */
+// Formatting tags kept in names/descriptions; anything else is dropped but its text kept. Attributes are never copied.
+const ALLOWED = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'S', 'BR', 'HR', 'P', 'DIV', 'SPAN', 'SMALL', 'SUB', 'SUP', 'MARK',
+  'BLOCKQUOTE', 'CODE', 'UL', 'OL', 'LI']);
+function safeHtml(s) {
+  const src = new DOMParser().parseFromString(`<body>${s}</body>`, 'text/html').body;
+  const out = document.createElement('div');
+  (function walk(from, to) {
+    for (const c of from.childNodes) {
+      if (c.nodeType === 3) to.appendChild(document.createTextNode(c.data));
+      else if (c.nodeType === 1 && !['SCRIPT', 'STYLE'].includes(c.tagName)) {
+        if (ALLOWED.has(c.tagName)) { const e = document.createElement(c.tagName); to.appendChild(e); walk(c, e); }
+        else walk(c, to);
+      }
+    }
+  })(src, out);
+  return out;
+}
+function showTip(ev, d) {
+  const tip = $('tip');
+  const nm = safeHtml(d.name); nm.className = 'nm';
+  const ty = document.createElement('div'); ty.className = 'ty'; ty.textContent = d.type + (d.name.replace(/<[^>]*>/g, ' ').trim() !== d.id ? ` · ${d.id}` : '');
+  const parts = [nm, ty];
+  if (d.desc) { const ds = safeHtml(d.desc); ds.className = 'ds'; parts.push(ds); }
+  tip.replaceChildren(...parts);
+  tip.hidden = false;
+  const r = tip.getBoundingClientRect(), off = 18;
+  let x = ev.clientX + off, y = ev.clientY + off;
+  if (x + r.width > innerWidth - 8) x = ev.clientX - r.width - off;
+  if (y + r.height > innerHeight - 8) y = Math.max(8, ev.clientY - r.height - off);
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+}
+function hideTip() { $('tip').hidden = true; }
+
+/* ================= Zoom, pan, search ================= */
+const zoom = d3.zoom().scaleExtent([0.2, 8]).on('zoom', ev => gView.attr('transform', ev.transform));
+svg.call(zoom).on('dblclick.zoom', null);
+svg.on('click', () => { if (S.selected) { S.selected = null; highlight(); } });
+$('btnFit').onclick = () => svg.transition().duration(500).call(zoom.transform, d3.zoomIdentity);
+function focusNode(d) {
+  S.selected = d; highlight();
+  const k = Math.max(1.5, d3.zoomTransform(svg.node()).k);
+  svg.transition().duration(700).call(zoom.transform, d3.zoomIdentity.translate(S.W / 2 - d.x * k, S.H / 2 - d.y * k).scale(k));
+}
+$('search').addEventListener('change', e => {
+  const q = e.target.value.trim().toLowerCase();
+  if (!q) return;
+  const d = S.nodes.find(n => n.id.toLowerCase() === q) || S.nodes.find(n => n.id.toLowerCase().includes(q));
+  if (d) { if (S.hidden.has(d.type)) { S.hidden.delete(d.type); renderLegend(); refreshNodeStyles(); } focusNode(d); }
+});
+addEventListener('keydown', e => { if (e.key === 'Escape') { S.selected = null; highlight(); hideTip(); } });
+
+/* ================= Pins ================= */
+function release(d) {
+  if (!d.userPct) return;
+  d.userPct = null;
+  if (d.sheetPct) { d.fx = pctToX(d.sheetPct.x); d.fy = pctToY(d.sheetPct.y); } else { d.fx = null; d.fy = null; }
+  refreshNodeStyles(); updatePositions(); reheat(0.3);
+}
+$('btnRelease').onclick = () => { for (const n of S.nodes) if (n.userPct) { n.userPct = null; } applyPinsKeepFree(); refreshNodeStyles(); updatePositions(); reheat(0.5); };
+function applyPinsKeepFree() {
+  for (const n of S.nodes) {
+    const p = n.userPct || n.sheetPct;
+    if (p) { n.fx = pctToX(p.x); n.fy = pctToY(p.y); } else { n.fx = null; n.fy = null; }
+  }
+}
+const pct = v => (Math.round(v * 10) / 10).toString();
+function currentPct(n) { const p = n.userPct || n.sheetPct; return p ? { x: pct(p.x), y: pct(p.y) } : null; }
+function updatePositions() {
+  const pinned = S.nodes.filter(n => n.userPct || n.sheetPct).sort((a, b) => d3.ascending(a.type, b.type) || d3.ascending(a.id, b.id));
+  $('posText').value = pinned.length
+    ? 'Label\tType\tX\tY\n' + pinned.map(n => { const p = currentPct(n); return `${n.id}\t${n.type}\t${p.x}\t${p.y}${n.userPct ? '\t(dragged)' : ''}`; }).join('\n')
+    : 'No pinned nodes yet. Drag a node to pin it.';
+}
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); $('copyMsg').textContent = msg; }
+  catch { $('posText').value = text; $('posText').select(); $('copyMsg').textContent = 'Copy blocked by the browser: press Ctrl+C now.'; }
+  setTimeout(() => $('copyMsg').textContent = '', 4000);
+}
+$('btnCopyXY').onclick = () => {
+  const byRow = new Map(S.nodes.map(n => [n.row, n]));
+  const lines = [];
+  for (let i = 0; i < S.rowCount; i++) { const n = byRow.get(i), p = n && currentPct(n); lines.push(p ? `${p.x}\t${p.y}` : '\t'); }
+  copyText(lines.join('\n'), `Copied ${S.rowCount} rows.`);
+};
+$('btnCopyList').onclick = () => copyText($('posText').value, 'Copied.');
+
+/* ================= Panels & settings ================= */
+function togglePanel(id, btn) {
+  const p = $(id), open = p.hidden;
+  for (const other of ['settingsPanel', 'positionsPanel', 'warnPanel']) $(other).hidden = true;
+  for (const b of ['btnSettings', 'btnPositions']) $(b).setAttribute('aria-pressed', 'false');
+  p.hidden = !open;
+  if (btn) btn.setAttribute('aria-pressed', String(open));
+  if (open && id === 'positionsPanel') updatePositions();
+}
+$('btnSettings').onclick = e => togglePanel('settingsPanel', e.currentTarget);
+$('btnPositions').onclick = e => togglePanel('positionsPanel', e.currentTarget);
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => togglePanel(b.closest('.panel').id));
+function syncSettingsUI() {
+  document.querySelectorAll('#settingsPanel [data-key]').forEach(el => { el.value = S.settings[el.dataset.key]; });
+  document.querySelectorAll('#settingsPanel output').forEach(o => { o.textContent = S.settings[o.dataset.for]; });
+  $('themeSelect').value = currentTheme().name;
+}
+document.querySelectorAll('#settingsPanel [data-key]').forEach(el => el.addEventListener('input', () => {
+  const k = el.dataset.key;
+  if (el.type === 'number') {
+    if (el.value === '') return;  // mid-edit
+    S.settings[k] = Math.max(0, Math.round(parseFloat(el.value) || 0));
+  } else S.settings[k] = el.type === 'range' ? parseFloat(el.value) : el.value;
+  saveSettings(); syncSettingsUI();
+  if (k === 'theme') return applyTheme();
+  if (k === 'labels') return highlight();
+  measure(); refreshNodeStyles(); reheat(0.4);
+}));
+$('btnResetSettings').onclick = () => { S.settings = { ...DEFAULTS, theme: S.settings.theme }; saveSettings(); syncSettingsUI(); measure(); refreshNodeStyles(); reheat(0.6); };
+$('btnShake').onclick = () => reheat(0.8);
+syncSettingsUI();
+
+function setStatus(text, warnCount = 0) {
+  const s = $('status'); s.replaceChildren(document.createTextNode(text));
+  if (warnCount) {
+    const b = document.createElement('button'); b.textContent = `${warnCount} warning${warnCount > 1 ? 's' : ''}`;
+    b.onclick = () => { $('warnList').replaceChildren(...S.warnings.map(w => Object.assign(document.createElement('li'), { textContent: w }))); togglePanel('warnPanel'); };
+    s.append(' ', b);
+  }
+}
+
+/* ================= Setup dialog ================= */
+function openSetup(err = '') {
+  $('inNodes').value = localStorage.getItem(LS + 'nodesUrl') || CONFIG.nodesUrl;
+  $('inLinks').value = localStorage.getItem(LS + 'linksUrl') || CONFIG.linksUrl;
+  $('inThemes').value = localStorage.getItem(LS + 'themesUrl') || CONFIG.themesUrl;
+  $('setupErr').textContent = err;
+  $('btnCancelSetup').hidden = !S.nodes.length;
+  $('setup').hidden = false;
+}
+$('btnData').onclick = () => openSetup();
+$('btnCancelSetup').onclick = () => { $('setup').hidden = true; };
+$('btnLoadUrls').onclick = async () => {
+  const n = $('inNodes').value.trim(), l = $('inLinks').value.trim(), t = $('inThemes').value.trim();
+  if (!n || !l) { $('setupErr').textContent = 'Paste both the nodes and links links.'; return; }
+  $('setupErr').textContent = 'Loading…';
+  try {
+    await loadFromUrls(n, l, t);
+    localStorage.setItem(LS + 'nodesUrl', n); localStorage.setItem(LS + 'linksUrl', l);
+    if (t) localStorage.setItem(LS + 'themesUrl', t); else localStorage.removeItem(LS + 'themesUrl');
+    $('setup').hidden = true;
+  } catch (e) { $('setupErr').textContent = e.message; setStatus(''); }
+};
+$('btnLoadFiles').onclick = async () => {
+  try {
+    const [n, l] = await Promise.all([readFile($('fileNodes')), readFile($('fileLinks'))]);
+    if ($('fileThemes').files[0]) setThemes(await readFile($('fileThemes')), 'the themes file you chose');
+    install(n, l); $('setup').hidden = true;
+  } catch (e) { $('setupErr').textContent = e.message; }
+};
+
+/* ================= Resize & start ================= */
+let resizeTimer;
+addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (!S.nodes.length) return; measure(); applyPinsKeepFree(); refreshNodeStyles(); reheat(0.3); }, 150);
+});
+
+(async function start() {
+  if (document.fonts && document.fonts.ready) await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 1500))]);
+  // Themes first, so even the setup dialog is drawn in the chosen theme.
+  await loadThemes(params.get('themes') || localStorage.getItem(LS + 'themesUrl') || CONFIG.themesUrl);
+  applyTheme(false);
+  const n = params.get('nodes') || localStorage.getItem(LS + 'nodesUrl') || CONFIG.nodesUrl;
+  const l = params.get('links') || localStorage.getItem(LS + 'linksUrl') || CONFIG.linksUrl;
+  if (!n || !l) return openSetup(S.themeWarnings.join('\n'));
+  try { await loadFromUrls(n, l); }
+  catch (e) { setStatus(''); openSetup(e.message); }
+})();
+</script>
+</body>
+</html>
