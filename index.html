@@ -63,6 +63,9 @@
   #search { width:200px; padding:4px 7px; border-radius:5px; }
   #status { font-size:12px; color:var(--muted); padding:0 6px; }
   #status button { font-size:12px; padding:1px 6px; }
+  /* Author tools appear only with ?edit in the address. */
+  body:not(.author) .author-only { display:none !important; }
+  #authorBadge { font-size:11px; color:var(--muted); border:1px dashed var(--btn-border); border-radius:4px; padding:1px 6px; }
 
   .panel { position:absolute; right:12px; bottom:12px; z-index:4; width:340px; max-height:calc(100% - 24px); overflow:auto;
     background:var(--panel); box-shadow:var(--shadow); border-radius:8px; padding:12px 14px; font-size:13px; }
@@ -96,9 +99,10 @@
   <button id="btnFit" title="Reset zoom and pan">Fit</button>
   <button id="btnShake" title="Re-run the layout from the current positions">Re-run layout</button>
   <button id="btnRelease" title="Unpin every node you dragged (sheet positions stay)">Release dragged</button>
-  <button id="btnPositions" aria-pressed="false">Positions</button>
+  <button id="btnPositions" class="author-only" aria-pressed="false">Positions</button>
   <button id="btnSettings" aria-pressed="false">Settings</button>
-  <button id="btnData" title="Change data source or reload">Data</button>
+  <button id="btnData" class="author-only" title="Change data source or reload">Data</button>
+  <span id="authorBadge" class="author-only" title="Author tools are showing because the address has ?edit">Author mode</span>
   <span id="status"></span>
 </div>
 
@@ -127,7 +131,10 @@
     <option value="large">Larger nodes only</option>
     <option value="none">Only on hover / selection</option>
   </select>
-  <p class="hint">Settings are saved in this browser. <button id="btnResetSettings">Reset to defaults</button></p>
+  <p class="hint">Your changes are saved in this browser. <span id="settingsNote"></span></p>
+  <p><button id="btnResetSettings">Reset to defaults</button>
+    <button id="btnCopySettings" class="author-only" title="Copy every setting as Setting / Value rows, to paste into the Settings tab of your sheet">Copy settings</button>
+    <span id="settingsMsg" class="hint"></span></p>
 </aside>
 
 <aside id="positionsPanel" class="panel" hidden>
@@ -158,6 +165,8 @@
     <input id="inLinks" type="url" placeholder="https://docs.google.com/spreadsheets/d/e/…/pub?gid=…&amp;single=true&amp;output=csv">
     <label for="inThemes">Themes CSV link <span style="font-weight:normal">(optional; blank = themes.csv next to this page)</span></label>
     <input id="inThemes" type="url" placeholder="https://docs.google.com/spreadsheets/d/e/…/pub?gid=…&amp;single=true&amp;output=csv">
+    <label for="inSettings">Settings CSV link <span style="font-weight:normal">(optional; default settings for visitors)</span></label>
+    <input id="inSettings" type="url" placeholder="https://docs.google.com/spreadsheets/d/e/…/pub?gid=…&amp;single=true&amp;output=csv">
     <div class="row"><button id="btnLoadUrls"><b>Load</b></button> <button id="btnCancelSetup">Cancel</button></div>
     <div class="row hint">Or load CSV files from this computer:
       <label style="display:inline;font-weight:normal;margin:0">nodes <input id="fileNodes" type="file" accept=".csv,text/csv"></label>
@@ -168,6 +177,7 @@
       optional X and Y (0–100) to pin a node. <b>Links:</b> Source, Target, Size, optional Direction
       (N, NE, E, SE, S, SW, W, NW, or degrees clockwise from north) meaning “Target sits that way from Source”,
       and optional Length, a multiplier on the Link length setting (2 = twice as long, 0.5 = half; blank = 1).
+      <b>Settings:</b> a Setting column (names as in the Settings panel) and a Value column; “Copy settings” in the panel makes the rows for you.
       <b>Themes:</b> an Element column (Background, Text, Link… or a node type), then one column of colours per theme.</div>
     <div id="setupErr" class="err"></div>
   </div>
@@ -181,6 +191,7 @@ const CONFIG = {
   nodesUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTKW9KbA92JePRmDji62RR-Pl_AV6AnMAr2e26aAxZWwQbGZERJvHIEYNQXjzOmXXBEhFRUtMXBsh5T/pub?gid=413888877&single=true&output=csv',
   linksUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTKW9KbA92JePRmDji62RR-Pl_AV6AnMAr2e26aAxZWwQbGZERJvHIEYNQXjzOmXXBEhFRUtMXBsh5T/pub?gid=0&single=true&output=csv',
   themesUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTKW9KbA92JePRmDji62RR-Pl_AV6AnMAr2e26aAxZWwQbGZERJvHIEYNQXjzOmXXBEhFRUtMXBsh5T/pub?gid=1991680415&single=true&output=csv',  // blank = themes.csv next to this page
+  settingsUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTKW9KbA92JePRmDji62RR-Pl_AV6AnMAr2e26aAxZWwQbGZERJvHIEYNQXjzOmXXBEhFRUtMXBsh5T/pub?gid=682240760&single=true&output=csv',  // published Settings tab (Setting, Value): default settings for visitors; blank = settings.csv next to this page
   // Only for node types that the chosen theme gives no colour.
   palette: ['#135ae1','#2197ff','#9852d9','#f54e8b','#fa6502','#f2b90f','#058896','#09aa64','#de2c35','#a7abaf','#808080'],
 };
@@ -191,21 +202,92 @@ const LS = 'loreGraph.';
 const S = {
   nodes: [], links: [], byId: new Map(), rowCount: 0, types: [], color: null,
   hidden: new Set(), hovered: null, selected: null, dragging: null,
-  W: 0, H: 0, box: null, unit: 100, settings: loadSettings(), warnings: [],
+  W: 0, H: 0, box: null, unit: 100, warnings: [],
+  // Effective settings = DEFAULTS, then the Settings sheet, then this visitor's own changes (saved in their browser).
+  userSettings: loadUserSettings(), sheetSettings: {}, settings: null, settingsWarnings: [], settingsSource: '',
 };
+mergeSettings();
 const $ = id => document.getElementById(id);
 const svg = d3.select('#graph'), gView = d3.select('#viewport'), gLinks = d3.select('#links'), gNodes = d3.select('#nodes');
 let linkSel = gLinks.selectAll('line'), nodeSel = gNodes.selectAll('g.node'), labelSel = nodeSel.select('text');
 const topLabel = d3.select('#topLabel');
 const params = new URLSearchParams(location.search);
-const title = params.get('title') || CONFIG.title;
+// Author mode (?edit): shows Data, Positions, Copy settings and data warnings, and lets the ?nodes= / ?links= /
+// ?themes= / ?settings= / ?title= params and Data-dialog links override CONFIG. Visitors always get CONFIG.
+const AUTHOR = params.has('edit');
+document.body.classList.toggle('author', AUTHOR);
+const source = key => (AUTHOR && (params.get(key) || localStorage.getItem(LS + key + 'Url'))) || CONFIG[key + 'Url'];
+const title = (AUTHOR && params.get('title')) || CONFIG.title;
 $('title').textContent = title; document.title = title;
 
-function loadSettings() {
-  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(LS + 'settings') || '{}') }; }
-  catch { return { ...DEFAULTS }; }
+// Only the settings this visitor actually changed are stored, so sheet defaults still reach them for the rest.
+function loadUserSettings() {
+  try {
+    const own = localStorage.getItem(LS + 'userSettings');
+    if (own) return JSON.parse(own);
+    // Older versions stored every setting: keep only the ones that differ from the built-in defaults.
+    const old = JSON.parse(localStorage.getItem(LS + 'settings') || '{}'), out = {};
+    for (const k in DEFAULTS) if (k in old && old[k] !== DEFAULTS[k]) out[k] = old[k];
+    localStorage.removeItem(LS + 'settings');
+    localStorage.setItem(LS + 'userSettings', JSON.stringify(out));
+    return out;
+  } catch { return {}; }
 }
-function saveSettings() { localStorage.setItem(LS + 'settings', JSON.stringify(S.settings)); }
+function saveUserSettings() { localStorage.setItem(LS + 'userSettings', JSON.stringify(S.userSettings)); }
+function mergeSettings() { S.settings = { ...DEFAULTS, ...S.sheetSettings, ...S.userSettings }; }
+
+/* Settings sheet: a Setting column and a Value column. Names match the Settings panel labels (case, spaces and
+   punctuation don't matter); the internal key names work too. */
+const SETTING_NAMES = { theme:'Theme', spread:'Spread', repelDepth:'Repulsion depth', linkLength:'Link length',
+  directionStrength:'Direction strength', gravity:'Pull toward centre', nodeSize:'Node size', labelSize:'Label size', labels:'Labels' };
+const normName = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+const SETTING_ALIASES = new Map([
+  ...Object.entries(SETTING_NAMES).flatMap(([k, n]) => [[normName(n), k], [normName(k), k]]),
+  ['spreadnoderepulsion', 'spread'], ['noderepulsion', 'spread'], ['repulsion', 'spread'], ['depth', 'repelDepth'],
+  ['pulltowardcenter', 'gravity'], ['centrepull', 'gravity'], ['centerpull', 'gravity'],
+]);
+const LABEL_MODES = { all:'all', large:'large', larger:'large', largernodesonly:'large', none:'none', hover:'none', onlyonhoverselection:'none' };
+function parseSettingsSheet(rows) {
+  const W = [], out = {}, cols = rows.columns || [];
+  const keyCol = cols.find(c => /^(setting|name|key)$/i.test(c.trim())) ?? cols[0];
+  const valCol = cols.find(c => /^value$/i.test(c.trim())) ?? cols.find(c => c !== keyCol);
+  if (!keyCol || !valCol) return { settings: out, warnings: ['The settings sheet needs a Setting column and a Value column.'] };
+  rows.forEach((row, i) => {
+    const name = String(row[keyCol] ?? '').trim(), v = String(row[valCol] ?? '').trim();
+    if (!name || !v) return;
+    const k = SETTING_ALIASES.get(normName(name));
+    if (!k) { W.push(`Settings row ${i + 2}: “${name}” isn't a setting I know.`); return; }
+    if (k === 'theme') { out.theme = v; return; }
+    if (k === 'labels') {
+      const m = LABEL_MODES[normName(v)];
+      if (m) out.labels = m; else W.push(`Settings row ${i + 2}: Labels should be All, Large or None, not “${v}”.`);
+      return;
+    }
+    let x = parseFloat(v);
+    if (!Number.isFinite(x)) { W.push(`Settings row ${i + 2}: ${SETTING_NAMES[k]} “${v}” isn't a number.`); return; }
+    const el = document.querySelector(`#settingsPanel [data-key="${k}"]`);
+    const lo = parseFloat(el?.min), hi = parseFloat(el?.max);
+    if (k === 'repelDepth') x = Math.round(x);
+    const c = Math.min(Number.isFinite(hi) ? hi : x, Math.max(Number.isFinite(lo) ? lo : x, x));
+    if (c !== x) W.push(`Settings row ${i + 2}: ${SETTING_NAMES[k]} ${x} is outside ${lo}–${hi}, so ${c} is used.`);
+    out[k] = c;
+  });
+  return { settings: out, warnings: W };
+}
+// url blank → settings.csv beside the page, silently skipped if it isn't there.
+async function loadSettingsSheet(url) {
+  try {
+    const r = parseSettingsSheet(await fetchCsv(normalizeSheetUrl(url || 'settings.csv'), 'settings'));
+    Object.assign(S, { sheetSettings: r.settings, settingsWarnings: r.warnings, settingsSource: url ? 'your Settings sheet' : 'settings.csv' });
+  } catch (e) {
+    Object.assign(S, { sheetSettings: {}, settingsSource: '',
+      settingsWarnings: url ? [`The settings sheet couldn't be loaded, so built-in defaults are used. ${e.message}`] : [] });
+  }
+  mergeSettings();
+  if (S.settings.theme && S.themes.length > 1 && !S.themes.some(t => t.name === S.settings.theme))
+    S.settingsWarnings.push(`Theme “${S.settings.theme}” isn't in the themes sheet, so “${S.themes[0].name}” is used.`);
+}
+const settingsUrlSource = () => source('settings');
 
 /* ================= Data loading ================= */
 function normalizeSheetUrl(raw) {
@@ -331,10 +413,12 @@ function buildGraph(nodeRows, linkRows, prev) {
   return { nodes, links, byId, rowCount: nodeRows.length, warnings: W };
 }
 
-async function loadFromUrls(nodesUrl, linksUrl, themesUrl) {
+// themesUrl / settingsUrl undefined = keep what's loaded; '' = the default file beside the page.
+async function loadFromUrls(nodesUrl, linksUrl, themesUrl, settingsUrl) {
   setStatus('Loading…');
   const [nr, lr] = await Promise.all([fetchCsv(normalizeSheetUrl(nodesUrl), 'nodes'), fetchCsv(normalizeSheetUrl(linksUrl), 'links'),
     themesUrl === undefined ? null : loadThemes(themesUrl)]);
+  if (settingsUrl !== undefined) { await loadSettingsSheet(settingsUrl); syncSettingsUI(); }
   install(nr, lr);
 }
 
@@ -424,7 +508,7 @@ function readFile(input) {
 function install(nodeRows, linkRows) {
   const prev = new Map(S.nodes.map(n => [n.id, { x: n.x, y: n.y, userPct: n.userPct }]));
   const g = buildGraph(nodeRows, linkRows, prev);
-  Object.assign(S, { nodes: g.nodes, links: g.links, byId: g.byId, rowCount: g.rowCount, warnings: [...g.warnings, ...S.themeWarnings] });
+  Object.assign(S, { nodes: g.nodes, links: g.links, byId: g.byId, rowCount: g.rowCount, warnings: [...g.warnings, ...S.themeWarnings, ...S.settingsWarnings] });
   if (S.selected && !S.byId.has(S.selected.id)) S.selected = null; else if (S.selected) S.selected = S.byId.get(S.selected.id);
   S.hovered = null;
   // Legend order: types in the Themes sheet's row order, then the rest in order of first appearance.
@@ -439,7 +523,7 @@ function install(nodeRows, linkRows) {
   render();
   startSimulation();
   const pinned = S.nodes.filter(n => n.sheetPct).length, dirs = S.links.filter(l => l.ux != null).length;
-  setStatus(`${S.nodes.length} nodes · ${S.links.length} links · ${pinned} pinned · ${dirs} directed`, S.warnings.length);
+  setStatus(AUTHOR ? `${S.nodes.length} nodes · ${S.links.length} links · ${pinned} pinned · ${dirs} directed` : `${S.nodes.length} nodes · ${S.links.length} links`, S.warnings.length);
 }
 
 /* ================= Geometry ================= */
@@ -744,10 +828,15 @@ function updatePositions() {
     ? 'Label\tType\tX\tY\n' + pinned.map(n => { const p = currentPct(n); return `${n.id}\t${n.type}\t${p.x}\t${p.y}${n.userPct ? '\t(dragged)' : ''}`; }).join('\n')
     : 'No pinned nodes yet. Drag a node to pin it.';
 }
-async function copyText(text, msg) {
-  try { await navigator.clipboard.writeText(text); $('copyMsg').textContent = msg; }
-  catch { $('posText').value = text; $('posText').select(); $('copyMsg').textContent = 'Copy blocked by the browser: press Ctrl+C now.'; }
-  setTimeout(() => $('copyMsg').textContent = '', 4000);
+async function copyText(text, msg, msgId = 'copyMsg') {
+  let ok = true;
+  try { await navigator.clipboard.writeText(text); }
+  catch {  // older fallback
+    const ta = Object.assign(document.createElement('textarea'), { value: text });
+    document.body.append(ta); ta.select(); ok = document.execCommand('copy'); ta.remove();
+  }
+  $(msgId).textContent = ok ? msg : 'The browser blocked copying.';
+  setTimeout(() => $(msgId).textContent = '', 4000);
 }
 $('btnCopyXY').onclick = () => {
   const byRow = new Map(S.nodes.map(n => [n.row, n]));
@@ -773,25 +862,37 @@ function syncSettingsUI() {
   document.querySelectorAll('#settingsPanel [data-key]').forEach(el => { el.value = S.settings[el.dataset.key]; });
   document.querySelectorAll('#settingsPanel output').forEach(o => { o.textContent = S.settings[o.dataset.for]; });
   $('themeSelect').value = currentTheme().name;
+  $('settingsNote').textContent = !AUTHOR ? '“Reset to defaults” undoes them.'
+    : S.settingsSource ? `Defaults come from ${S.settingsSource}.` : 'No settings sheet loaded, so the built-in defaults are used.';
 }
 document.querySelectorAll('#settingsPanel [data-key]').forEach(el => el.addEventListener('input', () => {
   const k = el.dataset.key;
   if (el.type === 'number') {
     if (el.value === '') return;  // mid-edit
-    S.settings[k] = Math.max(0, Math.round(parseFloat(el.value) || 0));
-  } else S.settings[k] = el.type === 'range' ? parseFloat(el.value) : el.value;
-  saveSettings(); syncSettingsUI();
+    S.userSettings[k] = Math.max(0, Math.round(parseFloat(el.value) || 0));
+  } else S.userSettings[k] = el.type === 'range' ? parseFloat(el.value) : el.value;
+  saveUserSettings(); mergeSettings(); syncSettingsUI();
   if (k === 'theme') return applyTheme();
   if (k === 'labels') return highlight();
   measure(); refreshNodeStyles(); reheat(0.4);
 }));
-$('btnResetSettings').onclick = () => { S.settings = { ...DEFAULTS, theme: S.settings.theme }; saveSettings(); syncSettingsUI(); measure(); refreshNodeStyles(); reheat(0.6); };
+// Back to the sheet's defaults (keeping this visitor's theme choice).
+$('btnResetSettings').onclick = () => {
+  S.userSettings = 'theme' in S.userSettings ? { theme: S.userSettings.theme } : {};
+  saveUserSettings(); mergeSettings(); syncSettingsUI(); applyTheme();
+  if (S.nodes.length) { measure(); refreshNodeStyles(); reheat(0.6); }
+};
+$('btnCopySettings').onclick = () => {
+  const val = k => k === 'theme' ? currentTheme().name : S.settings[k];
+  const rows = Object.keys(SETTING_NAMES).map(k => `${SETTING_NAMES[k]}\t${val(k)}`);
+  copyText(['Setting\tValue', ...rows].join('\n'), 'Copied. Paste into cell A1 of your Settings tab.', 'settingsMsg');
+};
 $('btnShake').onclick = () => reheat(0.8);
 syncSettingsUI();
 
 function setStatus(text, warnCount = 0) {
   const s = $('status'); s.replaceChildren(document.createTextNode(text));
-  if (warnCount) {
+  if (warnCount && AUTHOR) {
     const b = document.createElement('button'); b.textContent = `${warnCount} warning${warnCount > 1 ? 's' : ''}`;
     b.onclick = () => { $('warnList').replaceChildren(...S.warnings.map(w => Object.assign(document.createElement('li'), { textContent: w }))); togglePanel('warnPanel'); };
     s.append(' ', b);
@@ -803,20 +904,28 @@ function openSetup(err = '') {
   $('inNodes').value = localStorage.getItem(LS + 'nodesUrl') || CONFIG.nodesUrl;
   $('inLinks').value = localStorage.getItem(LS + 'linksUrl') || CONFIG.linksUrl;
   $('inThemes').value = localStorage.getItem(LS + 'themesUrl') || CONFIG.themesUrl;
+  $('inSettings').value = localStorage.getItem(LS + 'settingsUrl') || CONFIG.settingsUrl;
   $('setupErr').textContent = err;
   $('btnCancelSetup').hidden = !S.nodes.length;
   $('setup').hidden = false;
 }
 $('btnData').onclick = () => openSetup();
+// What a visitor sees when the data can't be loaded (the setup dialog is for the author).
+function showLoadError() {
+  const s = $('status'), b = document.createElement('button');
+  b.textContent = 'Try again'; b.onclick = () => location.reload();
+  s.replaceChildren(document.createTextNode("Couldn't load the graph data. Please try again in a minute. "), b);
+}
 $('btnCancelSetup').onclick = () => { $('setup').hidden = true; };
 $('btnLoadUrls').onclick = async () => {
-  const n = $('inNodes').value.trim(), l = $('inLinks').value.trim(), t = $('inThemes').value.trim();
+  const n = $('inNodes').value.trim(), l = $('inLinks').value.trim(), t = $('inThemes').value.trim(), st = $('inSettings').value.trim();
   if (!n || !l) { $('setupErr').textContent = 'Paste both the nodes and links links.'; return; }
   $('setupErr').textContent = 'Loading…';
   try {
-    await loadFromUrls(n, l, t);
+    await loadFromUrls(n, l, t, st);
     localStorage.setItem(LS + 'nodesUrl', n); localStorage.setItem(LS + 'linksUrl', l);
     if (t) localStorage.setItem(LS + 'themesUrl', t); else localStorage.removeItem(LS + 'themesUrl');
+    if (st) localStorage.setItem(LS + 'settingsUrl', st); else localStorage.removeItem(LS + 'settingsUrl');
     $('setup').hidden = true;
   } catch (e) { $('setupErr').textContent = e.message; setStatus(''); }
 };
@@ -838,13 +947,14 @@ addEventListener('resize', () => {
 (async function start() {
   if (document.fonts && document.fonts.ready) await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 1500))]);
   // Themes first, so even the setup dialog is drawn in the chosen theme.
-  await loadThemes(params.get('themes') || localStorage.getItem(LS + 'themesUrl') || CONFIG.themesUrl);
+  await loadThemes(source('themes'));
+  await loadSettingsSheet(settingsUrlSource());  // after themes: it checks the Theme value against them
+  populateThemeSelect(); syncSettingsUI();
   applyTheme(false);
-  const n = params.get('nodes') || localStorage.getItem(LS + 'nodesUrl') || CONFIG.nodesUrl;
-  const l = params.get('links') || localStorage.getItem(LS + 'linksUrl') || CONFIG.linksUrl;
-  if (!n || !l) return openSetup(S.themeWarnings.join('\n'));
+  const n = source('nodes'), l = source('links');
+  if (!n || !l) return AUTHOR ? openSetup([...S.themeWarnings, ...S.settingsWarnings].join('\n')) : showLoadError();
   try { await loadFromUrls(n, l); }
-  catch (e) { setStatus(''); openSetup(e.message); }
+  catch (e) { if (AUTHOR) { setStatus(''); openSetup(e.message); } else { console.error(e); showLoadError(); } }
 })();
 </script>
 </body>
