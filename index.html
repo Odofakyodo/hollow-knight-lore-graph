@@ -28,7 +28,8 @@
   #legend button[aria-pressed="false"] { opacity:.35; }
   #legend .sw { width:.85em; height:.85em; border-radius:50%; display:inline-block; }
 
-  svg#graph { position:absolute; inset:0; width:100%; height:100%; display:block; cursor:grab; }
+  svg#graph { position:absolute; inset:0; width:100%; height:100%; display:block; cursor:grab;
+    -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
   svg#graph:active { cursor:grabbing; }
   #bounds { fill:none; stroke:var(--border); stroke-width:1; rx:6; pointer-events:none; vector-effect:non-scaling-stroke; }
   .link { stroke:var(--line); stroke-linecap:round; }
@@ -39,6 +40,9 @@
   .node.sheet-pin circle { stroke:var(--pin-outline); stroke-width:2.5; }
   .node.user-pin circle { stroke:var(--pin-outline); stroke-width:2; stroke-dasharray:3 2; }
   .node.focus circle { stroke:var(--focus-outline); stroke-width:3; }
+  .node.held circle { stroke:var(--focus-outline); stroke-width:4; }
+  /* Invisible, larger tap/hover target behind each node (sized in applyScaleStyles). */
+  .node circle.hit { fill:none; stroke:none !important; pointer-events:all; }
   .node.faded { opacity:.12; }
   /* Each node group (circle + label) is ordered by size once per data load, so larger nodes and their labels
      draw over smaller ones. #topLabel repeats the hovered/selected node's label above everything (no DOM
@@ -53,6 +57,11 @@
   #tip .ds p { margin:.4em 0; }
   #tip hr { border:0; border-top:1px solid var(--border); margin:.6em 0; }
   #tip ul, #tip ol { margin:.3em 0; padding-left:1.3em; }
+  /* On touch screens the description opens as a sheet along the bottom instead of a hover tooltip. */
+  #tip.sheet { left:8px; right:8px; bottom:8px; top:auto; max-width:none; max-height:45%; overflow:auto;
+    pointer-events:auto; padding:12px 40px 12px 14px; font-size:14px; }
+  #tip .close { position:absolute; top:6px; right:6px; width:30px; height:30px; border:0; border-radius:15px;
+    background:var(--btn); color:var(--ink); font-size:18px; line-height:1; cursor:pointer; }
   #tip blockquote { margin:.4em 0; padding-left:.7em; border-left:2px solid var(--border); color:var(--muted); }
 
   #toolbar { position:absolute; left:12px; bottom:12px; z-index:3; display:flex; gap:6px; align-items:center;
@@ -85,25 +94,46 @@
   .dialog .row { display:flex; gap:8px; margin-top:16px; align-items:center; flex-wrap:wrap; }
   .dialog .err { color:#d9483e; white-space:pre-wrap; margin-top:10px; font-size:13px; }
   .dialog .hint { color:var(--muted); font-size:12.5px; }
+  #btnLegend, #btnMore { display:none; }
+  .panel { width:min(340px, calc(100% - 24px)); }
+  /* Phones and other small screens: smaller header, legend and the less-used toolbar buttons behind toggles. */
+  @media (max-width:700px), (max-height:500px) {
+    #hdr { padding:8px 8px 0; }
+    #title { font-size:20px; }
+    #btnLegend { display:inline-block; pointer-events:auto; margin-top:4px; border:1px solid var(--btn-border);
+      background:var(--btn); border-radius:5px; padding:2px 10px; font-family:Cinzel, Merriweather, Georgia, serif;
+      font-weight:600; font-size:12px; }
+    #hdr:not(.open) #legend { display:none; }
+    #legend { gap:2px 10px; margin-top:6px; background:var(--panel); border-radius:8px; padding:6px; box-shadow:var(--shadow); }
+    #legend button { font-size:12px; }
+    #toolbar { left:6px; right:6px; bottom:6px; max-width:none; }
+    #search { flex:1 1 100px; width:auto; min-width:0; }
+    #btnMore { display:inline-block; }
+    #toolbar:not(.expanded) .more { display:none; }
+    .panel { right:6px; bottom:6px; width:calc(100% - 12px); max-height:calc(100% - 12px); }
+  }
+  /* iOS zooms the whole page when focusing a field with text under 16px. */
+  @media (hover:none) { input, select, textarea { font-size:16px; } }
   [hidden] { display:none !important; }
 </style>
 </head>
 <body>
-<header id="hdr"><h1 id="title"></h1><div id="legend" role="group" aria-label="Show or hide node types"></div></header>
+<header id="hdr"><h1 id="title"></h1><button id="btnLegend" aria-expanded="false">Legend</button><div id="legend" role="group" aria-label="Show or hide node types"></div></header>
 <svg id="graph" aria-label="Network graph"><g id="viewport"><rect id="bounds"></rect><g id="links"></g><g id="nodes"></g><text id="topLabel" class="label"></text></g></svg>
 <div id="tip" hidden></div>
 
 <div id="toolbar">
   <input id="search" list="labels" placeholder="Find a node…" aria-label="Find a node">
   <datalist id="labels"></datalist>
-  <button id="btnFit" title="Reset zoom and pan">Fit</button>
-  <button id="btnShake" title="Re-run the layout from the current positions">Re-run layout</button>
-  <button id="btnRelease" title="Unpin every node you dragged (sheet positions stay)">Release dragged</button>
-  <button id="btnPositions" class="author-only" aria-pressed="false">Positions</button>
+  <button id="btnFit" title="Show the whole graph">Fit</button>
+  <button id="btnShake" class="more" title="Re-run the layout from the current positions">Re-run layout</button>
+  <button id="btnRelease" class="more" title="Unpin every node you dragged (sheet positions stay)">Release dragged</button>
+  <button id="btnPositions" class="author-only more" aria-pressed="false">Positions</button>
   <button id="btnSettings" aria-pressed="false">Settings</button>
-  <button id="btnData" class="author-only" title="Change data source or reload">Data</button>
-  <span id="authorBadge" class="author-only" title="Author tools are showing because the address has ?edit">Author mode</span>
-  <span id="status"></span>
+  <button id="btnData" class="author-only more" title="Change data source or reload">Data</button>
+  <span id="authorBadge" class="author-only more" title="Author tools are showing because the address has ?edit">Author mode</span>
+  <button id="btnMore" aria-expanded="false" title="More buttons">More</button>
+  <span id="status" class="more"></span>
 </div>
 
 <aside id="settingsPanel" class="panel" hidden>
@@ -195,6 +225,9 @@ const CONFIG = {
   // Only for node types that the chosen theme gives no colour.
   palette: ['#135ae1','#2197ff','#9852d9','#f54e8b','#fa6502','#f2b90f','#058896','#09aa64','#de2c35','#a7abaf','#808080'],
 };
+// Smallest space per node (px) and flattest shape the layout gets; smaller screens get a larger canvas to pan.
+const MIN_UNIT = 85, MIN_ASPECT = 1.6;
+const COARSE = matchMedia('(pointer: coarse)').matches;  // touch screen: larger tap targets
 const DEFAULTS = { theme:'', spread:1, repelDepth:0, linkLength:1, directionStrength:1, gravity:1, nodeSize:1, labelSize:1, labels:'all' };
 const LS = 'loreGraph.';
 
@@ -202,7 +235,9 @@ const LS = 'loreGraph.';
 const S = {
   nodes: [], links: [], byId: new Map(), rowCount: 0, types: [], color: null,
   hidden: new Set(), hovered: null, selected: null, dragging: null,
-  W: 0, H: 0, box: null, unit: 100, warnings: [],
+  W: 0, H: 0, box: null, view: null, virtual: false, unit: 100, warnings: [], bySizeDesc: [],
+  sc: { k: 1, ls: 1, ns: 1 },  // zoom-dependent scales (applyScaleStyles)
+  lastPointer: 'mouse',
   // Effective settings = DEFAULTS, then the Settings sheet, then this visitor's own changes (saved in their browser).
   userSettings: loadUserSettings(), sheetSettings: {}, settings: null, settingsWarnings: [], settingsSource: '',
 };
@@ -522,6 +557,7 @@ function install(nodeRows, linkRows) {
   seedPositions();
   render();
   startSimulation();
+  applyFit(false);
   const pinned = S.nodes.filter(n => n.sheetPct).length, dirs = S.links.filter(l => l.ux != null).length;
   setStatus(AUTHOR ? `${S.nodes.length} nodes · ${S.links.length} links · ${pinned} pinned · ${dirs} directed` : `${S.nodes.length} nodes · ${S.links.length} links`, S.warnings.length);
 }
@@ -532,8 +568,18 @@ function measure() {
   S.W = r.width; S.H = r.height;
   const top = $('hdr').getBoundingClientRect().bottom + 12;
   const bottom = S.H - ($('toolbar').getBoundingClientRect().height + 24);
-  const pad = Math.max(24, S.W * 0.015);
-  S.box = { x0: pad, x1: S.W - pad, y0: top, y1: Math.max(top + 200, bottom) };
+  const pad = Math.max(S.W < 700 ? 10 : 24, S.W * 0.015);
+  // The visible area. The layout box is the same unless that's too small or too narrow for the graph
+  // (phones): then the layout gets a larger, landscape canvas and the view zooms out to fit (fitTransform).
+  S.view = { x0: pad, x1: S.W - pad, y0: top, y1: Math.max(top + 200, bottom) };
+  const vw = S.view.x1 - S.view.x0, vh = S.view.y1 - S.view.y0, need = MIN_UNIT ** 2 * Math.max(1, S.nodes.length);
+  if (vw / vh >= MIN_ASPECT && vw * vh >= need) S.box = { ...S.view };
+  else {
+    const A = Math.max(vw / vh, MIN_ASPECT), w = Math.sqrt(Math.max(vw * vh, need) * A), h = w / A;
+    const cx = (S.view.x0 + S.view.x1) / 2, cy = (S.view.y0 + S.view.y1) / 2;
+    S.box = { x0: cx - w / 2, x1: cx + w / 2, y0: cy - h / 2, y1: cy + h / 2 };
+  }
+  S.virtual = S.box.x1 - S.box.x0 > vw + 0.5 || S.box.y1 - S.box.y0 > vh + 0.5;
   // Faint outline of the area free nodes are kept inside (node centres are clamped to it in `ticked`).
   d3.select('#bounds').attr('x', S.box.x0).attr('y', S.box.y0)
     .attr('width', S.box.x1 - S.box.x0).attr('height', S.box.y1 - S.box.y0);
@@ -546,6 +592,17 @@ function measure() {
   for (const n of S.nodes) n.r = rScale(n.size);
   S.fontPx = Math.max(10, Math.min(16, S.unit * 0.062)) * st.labelSize;
   S.rLarge = rMax * 0.55;
+}
+// Zoom that shows the whole layout box in the view (identity when they're the same).
+function fitTransform() {
+  const v = S.view, b = S.box;
+  const k = Math.min(1, (v.x1 - v.x0) / (b.x1 - b.x0), (v.y1 - v.y0) / (b.y1 - b.y0));
+  return d3.zoomIdentity.translate((v.x0 + v.x1) / 2 - (b.x0 + b.x1) / 2 * k, (v.y0 + v.y1) / 2 - (b.y0 + b.y1) / 2 * k).scale(k);
+}
+function applyFit(animate) {
+  const t = fitTransform();
+  zoom.scaleExtent([Math.min(0.2, t.k * 0.5), 8]);
+  (animate ? svg.transition().duration(500) : svg).call(zoom.transform, t);
 }
 const pctToX = p => S.box.x0 + p / 100 * (S.box.x1 - S.box.x0);
 const pctToY = p => S.box.y0 + p / 100 * (S.box.y1 - S.box.y0);
@@ -675,8 +732,8 @@ function ticked() {
   }
   linkSel.attr('x1', l => l.source.x).attr('y1', l => l.source.y).attr('x2', l => l.target.x).attr('y2', l => l.target.y);
   nodeSel.attr('transform', d => `translate(${d.x},${d.y})`);
-  const t = topLabel.datum();
-  if (t) topLabel.attr('x', t.x).attr('y', t.y + t.r + 2);
+  placeTopLabel();
+  if (S.sc.k < 1) updateLabels();  // decluttering depends on positions
   if (!$('positionsPanel').hidden && S.dragging) updatePositions();
 }
 
@@ -685,32 +742,37 @@ function render() {
   const sizes = S.links.map(l => l.size);
   const wScale = d3.scaleLinear().domain([d3.min(sizes) || 1, Math.max(d3.max(sizes) || 1, (d3.min(sizes) || 1) + 1e-9)])
     .range([1, Math.max(2, S.unit * 0.035)]);
+  for (const l of S.links) l.w = wScale(l.size);
   linkSel = gLinks.selectAll('line').data(S.links, l => `${l.source.id ?? l.source}→${l.target.id ?? l.target}`)
-    .join('line').attr('class', 'link').attr('stroke-width', l => wScale(l.size));
+    .join('line').attr('class', 'link');
+  // Label widths at 10px, for decluttering when zoomed out.
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.font = `10px ${getComputedStyle(document.body).fontFamily}`;
+  for (const n of S.nodes) n.tw = ctx.measureText(n.id).width;
 
   // Smallest nodes first, so larger nodes and their labels draw over them. Fixed per data load, never on hover.
   const bySize = [...S.nodes].sort((a, b) => a.size - b.size || a.row - b.row);
+  S.bySizeDesc = [...bySize].reverse();
   nodeSel = gNodes.selectAll('g.node').data(bySize, d => d.id).join(enter => {
     const g = enter.append('g').attr('class', 'node');
-    g.append('circle'); g.append('text').attr('class', 'label');
-    g.on('pointerenter', (ev, d) => { if (!S.dragging) { S.hovered = d; highlight(); showTip(ev, d); } })
-     .on('pointermove', (ev, d) => { if (!S.dragging) showTip(ev, d); })
-     .on('pointerleave', () => { if (!S.dragging) { S.hovered = null; highlight(); hideTip(); } })
-     .on('click', (ev, d) => { ev.stopPropagation(); S.selected = S.selected === d ? null : d; highlight(); })
+    g.append('circle').attr('class', 'hit'); g.append('circle').attr('class', 'dot'); g.append('text').attr('class', 'label');
+    // Hover is for mice; a tap selects (click) and opens the description sheet.
+    g.on('pointerenter', (ev, d) => { if (ev.pointerType !== 'touch' && !S.dragging) { S.hovered = d; highlight(); showTip(ev, d); } })
+     .on('pointermove', (ev, d) => { if (ev.pointerType !== 'touch' && !S.dragging) showTip(ev, d); })
+     .on('pointerleave', ev => { if (ev.pointerType !== 'touch' && !S.dragging) { S.hovered = null; highlight(); hideTip(); } })
+     .on('click', (ev, d) => {
+       ev.stopPropagation(); S.selected = S.selected === d ? null : d; highlight();
+       if (S.lastPointer === 'touch') S.selected ? showSheet(S.selected) : hideTip();
+     })
      .on('dblclick', (ev, d) => { ev.stopPropagation(); release(d); });
+    // Mouse: drag straight away. Touch: d3.drag is filtered out, so a swipe that starts on a node pans the
+    // graph; only press-and-hold picks the node up (touchstart.hold below).
     g.call(d3.drag()
-      .on('start', (ev, d) => {
-        if (!ev.active) sim.alphaTarget(0.2).restart();
-        d.fx = d.x; d.fy = d.y; S.dragging = d; hideTip();
-      })
-      .on('drag', (ev, d) => { d.fx = ev.x; d.fy = ev.y; d.moved = true; })
-      .on('end', (ev, d) => {
-        if (!ev.active) sim.alphaTarget(0);
-        S.dragging = null;
-        if (d.moved) { d.userPct = { x: xToPct(d.fx), y: yToPct(d.fy) }; d.moved = false; }
-        else if (!d.userPct && !d.sheetPct) { d.fx = null; d.fy = null; }
-        refreshNodeStyles(); updatePositions();
-      }));
+      .filter(ev => !ev.ctrlKey && !ev.button && !ev.type.startsWith('touch'))
+      .on('start', (ev, d) => dragStart(d))
+      .on('drag', (ev, d) => dragMove(d, ev.x, ev.y))
+      .on('end', (ev, d) => dragEnd(d)));
+    g.on('touchstart.hold', holdStart).on('touchmove.hold', holdMove).on('touchend.hold touchcancel.hold', holdEnd);
     return g;
   }).order();
   labelSel = nodeSel.select('text');
@@ -719,12 +781,73 @@ function render() {
   ticked();
 }
 
+function dragStart(d) {
+  sim.alphaTarget(0.2).restart();
+  d.fx = d.x; d.fy = d.y; S.dragging = d; hideTip();
+}
+function dragMove(d, x, y) { d.fx = x; d.fy = y; d.moved = true; }
+function dragEnd(d) {
+  sim.alphaTarget(0);
+  S.dragging = null;
+  if (d.moved) { d.userPct = { x: xToPct(d.fx), y: yToPct(d.fy) }; d.moved = false; }
+  else if (!d.userPct && !d.sheetPct) { d.fx = null; d.fy = null; }
+  refreshNodeStyles(); updatePositions();
+}
+// Touch: hold a node still for HOLD_MS to pick it up; moving first cancels (that touch pans instead).
+const HOLD_MS = 450;
+let hold = null;
+function holdStart(ev, d) {
+  holdCancel();
+  if (ev.touches.length !== 1) return;
+  const t = ev.changedTouches[0], el = this;
+  hold = { d, el, id: t.identifier, x: t.clientX, y: t.clientY, armed: false, timer: setTimeout(() => {
+    hold.armed = true; d3.select(el).classed('held', true); dragStart(d);
+    if (navigator.vibrate) navigator.vibrate(15);
+  }, HOLD_MS) };
+}
+function holdMove(ev) {
+  if (!hold) return;
+  const t = [...ev.changedTouches].find(t => t.identifier === hold.id);
+  if (!t) return;
+  if (!hold.armed) { if (Math.hypot(t.clientX - hold.x, t.clientY - hold.y) > 8) holdCancel(); return; }
+  ev.preventDefault(); ev.stopPropagation();  // keep d3.zoom (on the svg) from panning
+  const [x, y] = d3.zoomTransform(svg.node()).invert(d3.pointer(t, svg.node()));
+  dragMove(hold.d, x, y);
+}
+function holdEnd(ev) {
+  if (!hold) return;
+  if (hold.armed) { ev.preventDefault(); dragEnd(hold.d); }
+  holdCancel();
+}
+function holdCancel() {
+  if (!hold) return;
+  clearTimeout(hold.timer); d3.select(hold.el).classed('held', false); hold = null;
+}
+
+// Zoomed out (k < 1), labels keep their on-screen size (ls) and nodes and links shrink only by √k (ns),
+// so the overview stays legible. Zoomed in, everything scales normally.
+const dr = d => d.r * S.sc.ns;  // drawn radius
+function applyScaleStyles() {
+  const t = d3.zoomTransform(svg.node()), z = Math.min(1, t.k);
+  S.sc = { k: t.k, ls: 1 / z, ns: z ** -0.5 };
+  const fpx = `${S.fontPx * S.sc.ls}px`, sw = `${3 * S.sc.ls}px`, hitMin = (COARSE ? 14 : 0) / t.k;
+  nodeSel.select('circle.dot').attr('r', dr);
+  nodeSel.select('circle.hit').attr('r', d => Math.max(dr(d) + 2 / t.k, hitMin));
+  labelSel.attr('y', d => dr(d) + 2 * S.sc.ls).style('font-size', fpx).style('stroke-width', sw);
+  topLabel.style('font-size', fpx).style('stroke-width', sw);
+  linkSel.attr('stroke-width', l => l.w * S.sc.ns);
+}
+function placeTopLabel() {
+  const t = topLabel.datum();
+  if (t) topLabel.attr('x', t.x).attr('y', t.y + dr(t) + 2 * S.sc.ls);
+}
+
 function refreshNodeStyles() {
   nodeSel.classed('sheet-pin', d => !!d.sheetPct && !d.userPct).classed('user-pin', d => !!d.userPct)
     .style('display', d => S.hidden.has(d.type) ? 'none' : null);
-  nodeSel.select('circle').attr('r', d => d.r).attr('fill', d => S.color(d.type));
-  labelSel.text(d => d.id).attr('y', d => d.r + 2).style('font-size', `${S.fontPx}px`).attr('fill', d => S.labelColor(d.type));
-  topLabel.style('font-size', `${S.fontPx}px`);
+  nodeSel.select('circle.dot').attr('fill', d => S.color(d.type));
+  labelSel.text(d => d.id).attr('fill', d => S.labelColor(d.type));
+  applyScaleStyles();
   linkSel.style('display', l => S.hidden.has(l.source.type) || S.hidden.has(l.target.type) ? 'none' : null);
   highlight();
 }
@@ -734,12 +857,51 @@ function highlight() {
   const near = f ? new Set([f.id, ...f.neighbors]) : null;
   nodeSel.classed('faded', d => !!near && !near.has(d.id)).classed('focus', d => d === f);
   linkSel.classed('faded', l => !!f && l.source !== f && l.target !== f).classed('hot', l => !!f && (l.source === f || l.target === f));
-  const mode = S.settings.labels;
-  labelSel.attr('visibility', d =>
-    d !== f && ((near && near.has(d.id)) || mode === 'all' || (mode === 'large' && d.r >= S.rLarge)) ? 'visible' : 'hidden');
+  updateLabels();
   // The hovered (or selected) node's label goes on top of everything.
   topLabel.datum(f || null).attr('visibility', f && !S.hidden.has(f.type) ? 'visible' : 'hidden');
-  if (f) topLabel.text(f.id).attr('fill', S.labelColor(f.type)).attr('x', f.x).attr('y', f.y + f.r + 2);
+  if (f) { topLabel.text(f.id).attr('fill', S.labelColor(f.type)); placeTopLabel(); }
+}
+
+// Which labels show. Zoomed in (k >= 1): by the Labels setting. Zoomed out: the same candidates, but larger
+// nodes' labels claim space first and any label that would overlap one already placed, or a larger node's dot
+// (drawn over it), is hidden on screen, so more appear as you zoom in. The focus node's neighbours go first.
+function updateLabels() {
+  const f = S.hovered || S.selected, near = f ? new Set([f.id, ...f.neighbors]) : null;
+  const mode = S.settings.labels, t = d3.zoomTransform(svg.node());
+  const wanted = d => d !== f && !S.hidden.has(d.type) &&
+    ((near && near.has(d.id)) || mode === 'all' || (mode === 'large' && d.r >= S.rLarge));
+  let show = wanted;
+  if (t.k < 1) {
+    const fs = S.fontPx, placed = [], vis = new Set();  // on-screen font size is S.fontPx when zoomed out
+    const boxOf = d => {
+      const w = (d.tw || d.id.length * 6) * fs / 10 + 4, x = t.applyX(d.x), y = t.applyY(d.y) + dr(d) * t.k + 2;
+      return [x - w / 2, y, x + w / 2, y + fs * 1.2];
+    };
+    const overlaps = b => placed.some(p => b[0] < p[2] && b[2] > p[0] && b[1] < p[3] && b[3] > p[1]);
+    // Dots of nodes at least as large as d (they draw over its label), as on-screen circles.
+    const dots = S.bySizeDesc.filter(n => !S.hidden.has(n.type)).map(n => [t.applyX(n.x), t.applyY(n.y), dr(n) * t.k + 1, n]);
+    const underDot = (b, d) => {
+      for (const [cx, cy, r, n] of dots) {
+        if (n.size < d.size) break;
+        if (n === d) continue;
+        const nx = Math.max(b[0], Math.min(cx, b[2])), ny = Math.max(b[1], Math.min(cy, b[3]));
+        if ((nx - cx) ** 2 + (ny - cy) ** 2 < r * r) return true;
+      }
+      return false;
+    };
+    if (f) placed.push(boxOf(f));
+    // The focus node's neighbours come next, ahead of the rest, skipping only ones that would collide.
+    if (near) for (const d of S.bySizeDesc) if (near.has(d.id) && wanted(d)) { const b = boxOf(d); if (!overlaps(b)) { vis.add(d); placed.push(b); } }
+    for (const d of S.bySizeDesc) {
+      if (vis.has(d) || !wanted(d)) continue;
+      const b = boxOf(d);
+      if (b[2] < 0 || b[0] > S.W || b[3] < 0 || b[1] > S.H || overlaps(b) || underDot(b, d)) continue;
+      vis.add(d); placed.push(b);
+    }
+    show = d => vis.has(d);
+  }
+  labelSel.attr('visibility', d => show(d) ? 'visible' : 'hidden');
 }
 
 function renderLegend() {
@@ -772,29 +934,49 @@ function safeHtml(s) {
   })(src, out);
   return out;
 }
-function showTip(ev, d) {
+function fillTip(d) {
   const tip = $('tip');
   const nm = safeHtml(d.name); nm.className = 'nm';
   const ty = document.createElement('div'); ty.className = 'ty'; ty.textContent = d.type + (d.name.replace(/<[^>]*>/g, ' ').trim() !== d.id ? ` · ${d.id}` : '');
   const parts = [nm, ty];
   if (d.desc) { const ds = safeHtml(d.desc); ds.className = 'ds'; parts.push(ds); }
   tip.replaceChildren(...parts);
-  tip.hidden = false;
+}
+function showTip(ev, d) {
+  const tip = $('tip');
+  fillTip(d); tip.classList.remove('sheet'); tip.hidden = false;
   const r = tip.getBoundingClientRect(), off = 18;
   let x = ev.clientX + off, y = ev.clientY + off;
   if (x + r.width > innerWidth - 8) x = ev.clientX - r.width - off;
   if (y + r.height > innerHeight - 8) y = Math.max(8, ev.clientY - r.height - off);
   tip.style.left = x + 'px'; tip.style.top = y + 'px';
 }
-function hideTip() { $('tip').hidden = true; }
+// Touch: the description as a sheet along the bottom of the screen, until closed or another node is tapped.
+function showSheet(d) {
+  const tip = $('tip');
+  fillTip(d);
+  const x = Object.assign(document.createElement('button'), { className: 'close', textContent: '×' });
+  x.setAttribute('aria-label', 'Close');
+  x.onclick = () => { S.selected = null; highlight(); hideTip(); };
+  tip.prepend(x);
+  tip.classList.add('sheet'); tip.style.left = tip.style.top = '';
+  tip.hidden = false; tip.scrollTop = 0;
+}
+function hideTip() { $('tip').hidden = true; $('tip').classList.remove('sheet'); }
+addEventListener('pointerdown', e => { S.lastPointer = e.pointerType; }, true);
 
 /* ================= Zoom, pan, search ================= */
-const zoom = d3.zoom().scaleExtent([0.2, 8]).on('zoom', ev => gView.attr('transform', ev.transform));
+let zoomFrame = 0;
+const zoom = d3.zoom().scaleExtent([0.2, 8]).on('zoom', ev => {
+  gView.attr('transform', ev.transform);
+  if (!zoomFrame) zoomFrame = requestAnimationFrame(() => { zoomFrame = 0; applyScaleStyles(); updateLabels(); placeTopLabel(); });
+});
 svg.call(zoom).on('dblclick.zoom', null);
-svg.on('click', () => { if (S.selected) { S.selected = null; highlight(); } });
-$('btnFit').onclick = () => svg.transition().duration(500).call(zoom.transform, d3.zoomIdentity);
+svg.on('click', () => { if (S.selected) { S.selected = null; highlight(); } if (!$('tip').hidden && $('tip').classList.contains('sheet')) hideTip(); });
+$('btnFit').onclick = () => applyFit(true);
 function focusNode(d) {
   S.selected = d; highlight();
+  if (S.lastPointer === 'touch') showSheet(d);
   const k = Math.max(1.5, d3.zoomTransform(svg.node()).k);
   svg.transition().duration(700).call(zoom.transform, d3.zoomIdentity.translate(S.W / 2 - d.x * k, S.H / 2 - d.y * k).scale(k));
 }
@@ -888,6 +1070,8 @@ $('btnCopySettings').onclick = () => {
   copyText(['Setting\tValue', ...rows].join('\n'), 'Copied. Paste into cell A1 of your Settings tab.', 'settingsMsg');
 };
 $('btnShake').onclick = () => reheat(0.8);
+$('btnLegend').onclick = e => { const open = $('hdr').classList.toggle('open'); e.currentTarget.setAttribute('aria-expanded', String(open)); };
+$('btnMore').onclick = e => { const open = $('toolbar').classList.toggle('expanded'); e.currentTarget.setAttribute('aria-expanded', String(open)); };
 syncSettingsUI();
 
 function setStatus(text, warnCount = 0) {
@@ -941,7 +1125,12 @@ $('btnLoadFiles').onclick = async () => {
 let resizeTimer;
 addEventListener('resize', () => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => { if (!S.nodes.length) return; measure(); applyPinsKeepFree(); refreshNodeStyles(); reheat(0.3); }, 150);
+  resizeTimer = setTimeout(() => {
+    if (!S.nodes.length) return;
+    const wasVirtual = S.virtual;
+    measure(); applyPinsKeepFree(); refreshNodeStyles(); reheat(0.3);
+    if (wasVirtual || S.virtual) applyFit(false);  // e.g. a phone rotated
+  }, 150);
 });
 
 (async function start() {
