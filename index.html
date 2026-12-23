@@ -31,6 +31,7 @@
   svg#graph { position:absolute; inset:0; width:100%; height:100%; display:block; cursor:grab;
     -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
   svg#graph:active { cursor:grabbing; }
+  #bgImage { pointer-events:none; }
   #bounds { fill:none; stroke:var(--border); stroke-width:1; rx:6; pointer-events:none; vector-effect:non-scaling-stroke; }
   .link { stroke:var(--line); stroke-linecap:round; }
   .link.hot { stroke:var(--line-hot); }
@@ -119,7 +120,7 @@
 </head>
 <body>
 <header id="hdr"><h1 id="title"></h1><button id="btnLegend" aria-expanded="false">Legend</button><div id="legend" role="group" aria-label="Show or hide node types"></div></header>
-<svg id="graph" aria-label="Network graph"><g id="viewport"><rect id="bounds"></rect><g id="links"></g><g id="nodes"></g><text id="topLabel" class="label"></text></g></svg>
+<svg id="graph" aria-label="Network graph"><g id="viewport"><image id="bgImage" preserveAspectRatio="xMidYMid meet" display="none"></image><rect id="bounds"></rect><g id="links"></g><g id="nodes"></g><text id="topLabel" class="label"></text></g></svg>
 <div id="tip" hidden></div>
 
 <div id="toolbar">
@@ -460,13 +461,16 @@ async function loadFromUrls(nodesUrl, linksUrl, themesUrl, settingsUrl) {
 /* ================= Themes =================
    Themes live in their own sheet tab (or themes.csv next to this page): an Element column, then one column of
    colours per theme; the column headers are the theme names offered in Settings. A row names either a page
-   element below or a node type. Blank cells fall back to the defaults in the CSS :root block (page elements)
-   or CONFIG.palette (node types). */
+   element below, a node type, or one of THEME_EXTRAS (a background image file name or URL, relative to this page,
+   and its opacity 0–1). Blank cells fall back to the defaults in the CSS :root block (page elements),
+   CONFIG.palette (node types) or no image. */
 const THEME_ELEMENTS = {
   'background':'--bg', 'panel':'--panel', 'text':'--ink', 'muted text':'--muted', 'link':'--line',
   'link highlight':'--line-hot', 'border':'--border', 'node outline':'--node-outline', 'pin outline':'--pin-outline',
   'focus outline':'--focus-outline', 'button':'--btn', 'button border':'--btn-border', 'button pressed':'--accent',
 };
+const THEME_EXTRAS = { 'background image':'image', 'background picture':'image', 'image':'image',
+  'background image opacity':'imageOpacity', 'image opacity':'imageOpacity' };
 const THEME_ALIASES = { 'muted':'muted text', 'link hover':'link highlight', 'bounds':'border', 'accent':'button pressed',
   'labels':'label', 'label text':'label' };
 const FALLBACK_THEME = { name: 'Default', vars: {}, types: new Map(), label: null };
@@ -483,11 +487,19 @@ function parseThemes(rows) {
     if (!el) return;
     let k = el.toLowerCase().replace(/\s+/g, ' ');
     k = THEME_ALIASES[k] || k;
-    const isType = k !== 'label' && !(k in THEME_ELEMENTS);
+    const extra = THEME_EXTRAS[k];
+    const isType = !extra && k !== 'label' && !(k in THEME_ELEMENTS);
     if (isType && !order.includes(k)) order.push(k);
     for (const th of themes) {
       const v = String(row[th.col] ?? '').trim();
       if (!v) continue;
+      if (extra === 'image') { th.image = v; continue; }
+      if (extra === 'imageOpacity') {
+        const o = parseFloat(v.replace('%', '')) / (v.includes('%') ? 100 : 1);
+        if (o >= 0 && o <= 1) th.imageOpacity = o;
+        else W.push(`Themes row ${i + 2} (“${el}”), theme “${th.name}”: “${v}” isn't an opacity from 0 to 1.`);
+        continue;
+      }
       if (!CSS.supports('color', v)) { W.push(`Themes row ${i + 2} (“${el}”), theme “${th.name}”: “${v}” isn't a colour.`); continue; }
       if (k === 'label') th.label = v;
       else if (isType) th.types.set(k, v);
@@ -518,6 +530,26 @@ function populateThemeSelect() {
   $('themeNote').textContent = S.themeSource ? `Themes come from ${S.themeSource}.`
     : 'No themes sheet loaded, so the built-in default colours are used.';
 }
+// The background image's width / height, which the layout box takes on (measure). Resolves once known;
+// if the shape changes after the graph is drawn, the layout is redone and refitted.
+let bgImageSrc = null;
+S.bgAspect = null; S.bgReady = Promise.resolve();
+function loadBgAspect(src) {
+  if (src === bgImageSrc) return S.bgReady;
+  bgImageSrc = src;
+  const done = a => {
+    if (src !== bgImageSrc || a === S.bgAspect) return;
+    S.bgAspect = a;
+    if (S.nodes.length) { measure(); applyPinsKeepFree(); refreshNodeStyles(); reheat(0.3); applyFit(false); }
+  };
+  if (!src) { done(null); return S.bgReady = Promise.resolve(); }
+  return S.bgReady = new Promise(resolve => {
+    const im = new Image();
+    im.onload = () => { done(im.naturalWidth && im.naturalHeight ? im.naturalWidth / im.naturalHeight : null); resolve(); };
+    im.onerror = () => { console.warn(`Background image “${src}” couldn't be loaded.`); done(null); resolve(); };
+    im.src = src;
+  });
+}
 function applyTheme(restyle = true) {
   const th = currentTheme(), root = document.documentElement;
   for (const v of Object.values(THEME_ELEMENTS)) root.style.removeProperty(v);
@@ -525,6 +557,9 @@ function applyTheme(restyle = true) {
   const bg = d3.color(getComputedStyle(root).getPropertyValue('--bg').trim());
   const dark = !!bg && d3.hsl(bg).l < 0.5;
   root.style.colorScheme = dark ? 'dark' : 'light';  // native controls and scrollbars follow
+  d3.select('#bgImage').attr('display', th.image ? null : 'none').attr('href', th.image || null)
+    .attr('opacity', th.imageOpacity ?? 1);
+  loadBgAspect(th.image || '');
   const fallback = d3.scaleOrdinal(S.types.filter(t => !th.types.has(t.toLowerCase())), CONFIG.palette);
   S.color = t => th.types.get(t.toLowerCase()) || fallback(t);
   // Labels: the theme's Label colour, else the node's colour nudged toward the text colour.
@@ -573,15 +608,23 @@ function measure() {
   // (phones): then the layout gets a larger, landscape canvas and the view zooms out to fit (fitTransform).
   S.view = { x0: pad, x1: S.W - pad, y0: top, y1: Math.max(top + 200, bottom) };
   const vw = S.view.x1 - S.view.x0, vh = S.view.y1 - S.view.y0, need = MIN_UNIT ** 2 * Math.max(1, S.nodes.length);
-  if (vw / vh >= MIN_ASPECT && vw * vh >= need) S.box = { ...S.view };
+  const cx = (S.view.x0 + S.view.x1) / 2, cy = (S.view.y0 + S.view.y1) / 2;
+  if (S.bgAspect) {
+    // The theme has a background image: the box takes the image's shape (as large as fits the view, but at
+    // least MIN_UNIT px per node), so the image is never distorted and pins line up with it on every screen.
+    const A = S.bgAspect;
+    let w = Math.min(vw, vh * A), h = w / A;
+    if (w * h < need) { w = Math.sqrt(need * A); h = w / A; }
+    S.box = { x0: cx - w / 2, x1: cx + w / 2, y0: cy - h / 2, y1: cy + h / 2 };
+  } else if (vw / vh >= MIN_ASPECT && vw * vh >= need) S.box = { ...S.view };
   else {
     const A = Math.max(vw / vh, MIN_ASPECT), w = Math.sqrt(Math.max(vw * vh, need) * A), h = w / A;
-    const cx = (S.view.x0 + S.view.x1) / 2, cy = (S.view.y0 + S.view.y1) / 2;
     S.box = { x0: cx - w / 2, x1: cx + w / 2, y0: cy - h / 2, y1: cy + h / 2 };
   }
   S.virtual = S.box.x1 - S.box.x0 > vw + 0.5 || S.box.y1 - S.box.y0 > vh + 0.5;
   // Faint outline of the area free nodes are kept inside (node centres are clamped to it in `ticked`).
-  d3.select('#bounds').attr('x', S.box.x0).attr('y', S.box.y0)
+  // The theme's background image fills the same box (which has its shape), so a pin at X/Y % sits at that % of it.
+  d3.selectAll('#bounds, #bgImage').attr('x', S.box.x0).attr('y', S.box.y0)
     .attr('width', S.box.x1 - S.box.x0).attr('height', S.box.y1 - S.box.y0);
   const area = (S.box.x1 - S.box.x0) * (S.box.y1 - S.box.y0);
   S.unit = Math.sqrt(area / Math.max(1, S.nodes.length));
@@ -1140,6 +1183,7 @@ addEventListener('resize', () => {
   await loadSettingsSheet(settingsUrlSource());  // after themes: it checks the Theme value against them
   populateThemeSelect(); syncSettingsUI();
   applyTheme(false);
+  await Promise.race([S.bgReady, new Promise(r => setTimeout(r, 4000))]);  // lay out in the image's shape from the start
   const n = source('nodes'), l = source('links');
   if (!n || !l) return AUTHOR ? openSetup([...S.themeWarnings, ...S.settingsWarnings].join('\n')) : showLoadError();
   try { await loadFromUrls(n, l); }
