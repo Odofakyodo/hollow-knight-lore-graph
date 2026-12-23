@@ -156,6 +156,8 @@
   <input type="range" data-key="nodeSize" min="0.4" max="2.5" step="0.05">
   <label>Label size <output data-for="labelSize"></output></label>
   <input type="range" data-key="labelSize" min="0.5" max="2.5" step="0.05">
+  <label title="0 = every label the same size. 0.3 = the largest node's label is 30% bigger than the smallest's.">Label size by node size <output data-for="labelBySize"></output></label>
+  <input type="range" data-key="labelBySize" min="0" max="1" step="0.05">
   <label>Labels</label>
   <select data-key="labels">
     <option value="all">All</option>
@@ -229,7 +231,7 @@ const CONFIG = {
 // Smallest space per node (px) and flattest shape the layout gets; smaller screens get a larger canvas to pan.
 const MIN_UNIT = 85, MIN_ASPECT = 1.6;
 const COARSE = matchMedia('(pointer: coarse)').matches;  // touch screen: larger tap targets
-const DEFAULTS = { theme:'', spread:1, repelDepth:0, linkLength:1, directionStrength:1, gravity:1, nodeSize:1, labelSize:1, labels:'all' };
+const DEFAULTS = { theme:'', spread:1, repelDepth:0, linkLength:1, directionStrength:1, gravity:1, nodeSize:1, labelSize:1, labelBySize:0.2, labels:'all' };
 const LS = 'loreGraph.';
 
 /* ================= State ================= */
@@ -275,7 +277,7 @@ function mergeSettings() { S.settings = { ...DEFAULTS, ...S.sheetSettings, ...S.
 /* Settings sheet: a Setting column and a Value column. Names match the Settings panel labels (case, spaces and
    punctuation don't matter); the internal key names work too. */
 const SETTING_NAMES = { theme:'Theme', spread:'Spread', repelDepth:'Repulsion depth', linkLength:'Link length',
-  directionStrength:'Direction strength', gravity:'Pull toward centre', nodeSize:'Node size', labelSize:'Label size', labels:'Labels' };
+  directionStrength:'Direction strength', gravity:'Pull toward centre', nodeSize:'Node size', labelSize:'Label size', labelBySize:'Label size by node size', labels:'Labels' };
 const normName = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 const SETTING_ALIASES = new Map([
   ...Object.entries(SETTING_NAMES).flatMap(([k, n]) => [[normName(n), k], [normName(k), k]]),
@@ -634,6 +636,10 @@ function measure() {
   const rScale = d3.scaleSqrt().domain([d3.min(sizes) || 1, d3.max(sizes) || 1]).range([Math.max(3, rMax * 0.28), rMax]);
   for (const n of S.nodes) n.r = rScale(n.size);
   S.fontPx = Math.max(10, Math.min(16, S.unit * 0.062)) * st.labelSize;
+  // Label size by node size: each label is scaled around S.fontPx by its node's place between the smallest
+  // and largest radius, from 1 - s/2 to 1 + s/2 (s = the setting), so the average label size stays put.
+  const [rLo, rHi] = rScale.range(), sBy = st.labelBySize || 0;
+  for (const n of S.nodes) n.lf = rHi - rLo > 1e-6 ? 1 + sBy * ((n.r - rLo) / (rHi - rLo) - 0.5) : 1;
   S.rLarge = rMax * 0.55;
 }
 // Zoom that shows the whole layout box in the view (identity when they're the same).
@@ -873,16 +879,16 @@ const dr = d => d.r * S.sc.ns;  // drawn radius
 function applyScaleStyles() {
   const t = d3.zoomTransform(svg.node()), z = Math.min(1, t.k);
   S.sc = { k: t.k, ls: 1 / z, ns: z ** -0.5 };
-  const fpx = `${S.fontPx * S.sc.ls}px`, sw = `${3 * S.sc.ls}px`, hitMin = (COARSE ? 14 : 0) / t.k;
+  const fpx = d => `${S.fontPx * (d.lf || 1) * S.sc.ls}px`, sw = `${3 * S.sc.ls}px`, hitMin = (COARSE ? 14 : 0) / t.k;
   nodeSel.select('circle.dot').attr('r', dr);
   nodeSel.select('circle.hit').attr('r', d => Math.max(dr(d) + 2 / t.k, hitMin));
   labelSel.attr('y', d => dr(d) + 2 * S.sc.ls).style('font-size', fpx).style('stroke-width', sw);
-  topLabel.style('font-size', fpx).style('stroke-width', sw);
+  topLabel.style('stroke-width', sw);  // its font size follows its node (placeTopLabel)
   linkSel.attr('stroke-width', l => l.w * S.sc.ns);
 }
 function placeTopLabel() {
   const t = topLabel.datum();
-  if (t) topLabel.attr('x', t.x).attr('y', t.y + dr(t) + 2 * S.sc.ls);
+  if (t) topLabel.attr('x', t.x).attr('y', t.y + dr(t) + 2 * S.sc.ls).style('font-size', `${S.fontPx * (t.lf || 1) * S.sc.ls}px`);
 }
 
 function refreshNodeStyles() {
@@ -918,8 +924,8 @@ function updateLabels() {
   if (t.k < 1) {
     const fs = S.fontPx, placed = [], vis = new Set();  // on-screen font size is S.fontPx when zoomed out
     const boxOf = d => {
-      const w = (d.tw || d.id.length * 6) * fs / 10 + 4, x = t.applyX(d.x), y = t.applyY(d.y) + dr(d) * t.k + 2;
-      return [x - w / 2, y, x + w / 2, y + fs * 1.2];
+      const lfs = fs * (d.lf || 1), w = (d.tw || d.id.length * 6) * lfs / 10 + 4, x = t.applyX(d.x), y = t.applyY(d.y) + dr(d) * t.k + 2;
+      return [x - w / 2, y, x + w / 2, y + lfs * 1.2];
     };
     const overlaps = b => placed.some(p => b[0] < p[2] && b[2] > p[0] && b[1] < p[3] && b[3] > p[1]);
     // Dots of nodes at least as large as d (they draw over its label), as on-screen circles.
