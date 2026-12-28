@@ -63,6 +63,17 @@
     pointer-events:auto; padding:12px 40px 12px 14px; font-size:14px; }
   #tip .close { position:absolute; top:6px; right:6px; width:30px; height:30px; border:0; border-radius:15px;
     background:var(--btn); color:var(--ink); font-size:18px; line-height:1; cursor:pointer; }
+  #tip.pinned { pointer-events:auto; }
+  #tip .pager { display:flex; align-items:center; gap:8px; margin-top:8px; padding-top:6px; border-top:1px solid var(--border);
+    font-size:12px; color:var(--muted); user-select:none; }
+  #tip .pager button { width:28px; height:24px; border:1px solid var(--btn-border); border-radius:4px; background:var(--btn); color:var(--ink);
+    font-size:11px; cursor:pointer; padding:0; }
+  #tip .pager .count { min-width:3.2em; text-align:center; font-variant-numeric:tabular-nums; }
+  #tip .pager button:hover:not(:disabled) { background:var(--hover); }
+  #tip .pager button:disabled { opacity:.35; cursor:default; }
+  #tip .pager .hint { margin-left:auto; font-size:11px; opacity:.8; }
+  #tip.sheet { touch-action:pan-y; }
+  #tip.sheet .pager button { width:40px; height:32px; font-size:14px; }
   #tip blockquote { margin:.4em 0; padding-left:.7em; border-left:2px solid var(--border); color:var(--muted); }
 
   #toolbar { position:absolute; left:12px; bottom:12px; z-index:3; display:flex; gap:6px; align-items:center;
@@ -808,10 +819,15 @@ function render() {
     // Hover is for mice; a tap selects (click) and opens the description sheet.
     g.on('pointerenter', (ev, d) => { if (ev.pointerType !== 'touch' && !S.dragging) { S.hovered = d; highlight(); showTip(ev, d); } })
      .on('pointermove', (ev, d) => { if (ev.pointerType !== 'touch' && !S.dragging) showTip(ev, d); })
-     .on('pointerleave', ev => { if (ev.pointerType !== 'touch' && !S.dragging) { S.hovered = null; highlight(); hideTip(); } })
+     .on('pointerleave', ev => {
+       if (ev.pointerType === 'touch' || S.dragging) return;
+       S.hovered = null; highlight();
+       S.selected ? pinTip(S.selected) : hideTip();   // a clicked node's popup stays, so its page buttons can be clicked
+     })
      .on('click', (ev, d) => {
        ev.stopPropagation(); S.selected = S.selected === d ? null : d; highlight();
        if (S.lastPointer === 'touch') S.selected ? showSheet(S.selected) : hideTip();
+       else if (S.selected) pinTip(d, ev); else { $('tip').classList.remove('pinned'); showTip(ev, d); }
      })
      .on('dblclick', (ev, d) => { ev.stopPropagation(); release(d); });
     // Mouse: drag straight away. Touch: d3.drag is filtered out, so a swipe that starts on a node pans the
@@ -983,51 +999,166 @@ function safeHtml(s) {
   })(src, out);
   return out;
 }
+// A description can have pages: <page> marks each break (</page> and <page/> work too; <hr> stays a divider line).
+// Leading/trailing <br>s and blank pages are dropped.
+// Line breaks typed in the sheet cell (Ctrl+Enter / Alt+Enter) act as <br>, except right beside a block tag
+// (<hr>, <p>, <div>, lists, <blockquote>, <page>) or a typed <br>, where the tag already breaks the line,
+// so older cells that have both a line break and <br>s don't get double spacing.
+const BLOCK_TAG = '<\\/?(?:hr|p|div|ul|ol|li|blockquote|page)\\b[^>]*>|<br\\s*\\/?>';
+function nl2br(s) {
+  return (s || '').replace(/\r\n?/g, '\n')
+    .replace(new RegExp(`[ \\t]*\\n[ \\t]*(${BLOCK_TAG})`, 'gi'), '$1')
+    .replace(new RegExp(`(${BLOCK_TAG})[ \\t]*\\n`, 'gi'), '$1')
+    .replace(/\n/g, '<br>');
+}
+function descPages(desc) {
+  return nl2br(desc).split(/<\/?page\s*\/?>/i)
+    .map(p => p.replace(/^(\s|&nbsp;|<br\s*\/?>)+|(\s|&nbsp;|<br\s*\/?>)+$/gi, ''))
+    .filter(p => p.replace(/<[^>]*>|&nbsp;|\s/gi, '') || /<hr/i.test(p));
+}
+const tipState = { node: null, page: 0, pages: [], pageOf: new WeakMap() };   // pageOf: last page seen per node
 function fillTip(d) {
   const tip = $('tip');
-  const nm = safeHtml(d.name); nm.className = 'nm';
+  if (tipState.node !== d) Object.assign(tipState, { node: d, page: tipState.pageOf.get(d) || 0, pages: descPages(d.desc) });
+  const { pages } = tipState, n = pages.length, i = tipState.page = Math.min(tipState.page, Math.max(0, n - 1));
+  const nm = safeHtml(nl2br(d.name)); nm.className = 'nm';
   const ty = document.createElement('div'); ty.className = 'ty'; ty.textContent = d.type + (d.name.replace(/<[^>]*>/g, ' ').trim() !== d.id ? ` · ${d.id}` : '');
   const parts = [nm, ty];
-  if (d.desc) { const ds = safeHtml(d.desc); ds.className = 'ds'; parts.push(ds); }
+  if (n) { const ds = safeHtml(pages[i]); ds.className = 'ds'; parts.push(ds); }
+  if (n > 1) {
+    const nav = document.createElement('div'); nav.className = 'pager';
+    const btn = (txt, label, step, off) => {
+      const b = Object.assign(document.createElement('button'), { textContent: txt, disabled: off });
+      b.setAttribute('aria-label', label);
+      b.onclick = e => { e.stopPropagation(); turnPage(step); };
+      return b;
+    };
+    const ct = Object.assign(document.createElement('span'), { className: 'count', textContent: `${i + 1} / ${n}` });
+    nav.append(btn('◀', 'Previous page', -1, i === 0), ct, btn('▶', 'Next page', 1, i === n - 1));
+    if (!tip.classList.contains('pinned') && !tip.classList.contains('sheet'))
+      nav.append(Object.assign(document.createElement('span'), { className: 'hint', textContent: '← → keys, or click the node' }));
+    parts.push(nav);
+  }
   tip.replaceChildren(...parts);
+  sizeTipPages(tip, parts[2], pages, i);
+}
+// Paged popups are sized to their widest and tallest page, so the box and its ◀ ▶ buttons don't move when
+// the page turns. The size is cached per node, popup mode and window width.
+function sizeTipPages(tip, ds, pages, i) {
+  const multi = pages.length > 1;
+  const key = multi && [pages.join('\u0000'), tip.classList.contains('sheet'), tip.classList.contains('pinned'), innerWidth].join('|');
+  if (multi && tipState.sizeKey === key) {
+    tip.style.width = tipState.size.w; ds.style.minHeight = tipState.size.h;
+    return;
+  }
+  tip.style.width = '';
+  if (!multi) { tipState.sizeKey = null; return; }
+  const wasHidden = tip.hidden;
+  if (wasHidden) { tip.style.visibility = 'hidden'; tip.hidden = false; }
+  // Measure away from the screen edge, where a fixed box would wrap narrower; the caller positions it after.
+  const { left, top } = tip.style;
+  if (!tip.classList.contains('sheet')) { tip.style.left = '0px'; tip.style.top = '0px'; }
+  const show = p => ds.replaceChildren(...safeHtml(p).childNodes);
+  let w = 0, h = 0;
+  if (!tip.classList.contains('sheet')) {   // the sheet's width is fixed by the screen
+    for (const p of pages) { show(p); w = Math.max(w, tip.getBoundingClientRect().width); }
+    tip.style.width = Math.ceil(w) + 'px';
+  }
+  for (const p of pages) { show(p); h = Math.max(h, ds.getBoundingClientRect().height); }
+  show(pages[i]);
+  tipState.size = { w: tip.style.width, h: Math.ceil(h) + 'px' };
+  tipState.sizeKey = key;
+  ds.style.minHeight = tipState.size.h;
+  tip.style.left = left; tip.style.top = top;
+  if (wasHidden) { tip.hidden = true; tip.style.visibility = ''; }
+}
+function turnPage(step) {
+  const tip = $('tip'), d = tipState.node;
+  if (tip.hidden || !d) return false;
+  const i = Math.max(0, Math.min(tipState.pages.length - 1, tipState.page + step));
+  if (i === tipState.page) return false;
+  tipState.page = i; tipState.pageOf.set(d, i);
+  if (tip.classList.contains('sheet')) { showSheet(d); return true; }
+  fillTip(d); clampTip();
+  return true;
+}
+function clampTip() {
+  const tip = $('tip'), r = tip.getBoundingClientRect();
+  if (r.bottom > innerHeight - 8) tip.style.top = Math.max(8, innerHeight - 8 - r.height) + 'px';
+  if (r.right > innerWidth - 8) tip.style.left = Math.max(8, innerWidth - 8 - r.width) + 'px';
+}
+function placeTip(cx, cy) {
+  const tip = $('tip'), r = tip.getBoundingClientRect(), off = 18;
+  let x = cx + off, y = cy + off;
+  if (x + r.width > innerWidth - 8) x = cx - r.width - off;
+  if (y + r.height > innerHeight - 8) y = Math.max(8, cy - r.height - off);
+  tip.style.left = Math.max(8, x) + 'px'; tip.style.top = y + 'px';
 }
 function showTip(ev, d) {
   const tip = $('tip');
-  fillTip(d); tip.classList.remove('sheet'); tip.hidden = false;
-  const r = tip.getBoundingClientRect(), off = 18;
-  let x = ev.clientX + off, y = ev.clientY + off;
-  if (x + r.width > innerWidth - 8) x = ev.clientX - r.width - off;
-  if (y + r.height > innerHeight - 8) y = Math.max(8, ev.clientY - r.height - off);
-  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  // While the selected node's popup is pinned, hovering that node again leaves it where it is.
+  if (tip.classList.contains('pinned') && !tip.hidden && tipState.node === d) return;
+  tip.classList.remove('sheet', 'pinned');
+  fillTip(d); tip.hidden = false;
+  placeTip(ev.clientX, ev.clientY);
+}
+// Mouse: the clicked (selected) node's popup stays put and takes clicks, for its page buttons.
+function pinTip(d, ev) {
+  const tip = $('tip'), same = !tip.hidden && tipState.node === d && !tip.classList.contains('sheet');
+  tip.classList.remove('sheet'); tip.classList.add('pinned');
+  fillTip(d); tip.hidden = false;
+  if (ev) placeTip(ev.clientX, ev.clientY);
+  else if (same) clampTip();
+  else placeTipAtNode(d);
+}
+function placeTipAtNode(d) {
+  const dot = nodeSel && nodeSel.filter(n => n === d).select('circle.dot').node();
+  if (!dot) return;
+  const r = dot.getBoundingClientRect();
+  placeTip(r.left + r.width / 2, r.top + r.height / 2);
 }
 // Touch: the description as a sheet along the bottom of the screen, until closed or another node is tapped.
 function showSheet(d) {
   const tip = $('tip');
+  tip.classList.remove('pinned'); tip.classList.add('sheet');
   fillTip(d);
   const x = Object.assign(document.createElement('button'), { className: 'close', textContent: '×' });
   x.setAttribute('aria-label', 'Close');
   x.onclick = () => { S.selected = null; highlight(); hideTip(); };
   tip.prepend(x);
-  tip.classList.add('sheet'); tip.style.left = tip.style.top = '';
+  tip.style.left = tip.style.top = '';
   tip.hidden = false; tip.scrollTop = 0;
 }
-function hideTip() { $('tip').hidden = true; $('tip').classList.remove('sheet'); }
+function hideTip() { $('tip').hidden = true; $('tip').classList.remove('sheet', 'pinned'); }
+// Swipe left/right on the sheet to turn pages.
+{
+  let sx = null, sy = null;
+  $('tip').addEventListener('pointerdown', e => { if (e.pointerType === 'touch') { sx = e.clientX; sy = e.clientY; } });
+  $('tip').addEventListener('pointerup', e => {
+    if (sx === null) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy; sx = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) turnPage(dx < 0 ? 1 : -1);
+  });
+  $('tip').addEventListener('pointercancel', () => { sx = null; });
+}
 addEventListener('pointerdown', e => { S.lastPointer = e.pointerType; }, true);
 
 /* ================= Zoom, pan, search ================= */
 let zoomFrame = 0;
 const zoom = d3.zoom().scaleExtent([0.2, 8]).on('zoom', ev => {
   gView.attr('transform', ev.transform);
-  if (!zoomFrame) zoomFrame = requestAnimationFrame(() => { zoomFrame = 0; applyScaleStyles(); updateLabels(); placeTopLabel(); });
+  if (!zoomFrame) zoomFrame = requestAnimationFrame(() => { zoomFrame = 0; applyScaleStyles(); updateLabels(); placeTopLabel();
+    if (!$('tip').hidden && $('tip').classList.contains('pinned')) placeTipAtNode(tipState.node); });
 });
 svg.call(zoom).on('dblclick.zoom', null);
-svg.on('click', () => { if (S.selected) { S.selected = null; highlight(); } if (!$('tip').hidden && $('tip').classList.contains('sheet')) hideTip(); });
+svg.on('click', () => { if (S.selected) { S.selected = null; highlight(); } if (!$('tip').hidden && /sheet|pinned/.test($('tip').className)) hideTip(); });
 $('btnFit').onclick = () => applyFit(true);
 function focusNode(d) {
   S.selected = d; highlight();
   if (S.lastPointer === 'touch') showSheet(d);
   const k = Math.max(1.5, d3.zoomTransform(svg.node()).k);
-  svg.transition().duration(700).call(zoom.transform, d3.zoomIdentity.translate(S.W / 2 - d.x * k, S.H / 2 - d.y * k).scale(k));
+  svg.transition().duration(700).call(zoom.transform, d3.zoomIdentity.translate(S.W / 2 - d.x * k, S.H / 2 - d.y * k).scale(k))
+    .on('end', () => { if (S.lastPointer !== 'touch' && S.selected === d) pinTip(d); });
 }
 $('search').addEventListener('change', e => {
   const q = e.target.value.trim().toLowerCase();
@@ -1035,7 +1166,12 @@ $('search').addEventListener('change', e => {
   const d = S.nodes.find(n => n.id.toLowerCase() === q) || S.nodes.find(n => n.id.toLowerCase().includes(q));
   if (d) { if (S.hidden.has(d.type)) { S.hidden.delete(d.type); renderLegend(); refreshNodeStyles(); } focusNode(d); }
 });
-addEventListener('keydown', e => { if (e.key === 'Escape') { S.selected = null; highlight(); hideTip(); } });
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') { S.selected = null; highlight(); hideTip(); return; }
+  // ← → turn the open popup's pages (not while typing in the search box or moving a slider).
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.target.closest('input, select, textarea') &&
+      turnPage(e.key === 'ArrowLeft' ? -1 : 1)) e.preventDefault();
+});
 
 /* ================= Pins ================= */
 function release(d) {
